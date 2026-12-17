@@ -168,7 +168,7 @@ cmd_ensure_core() {
     done
     XBIN=$(xray_path)
     if [ -x "$XBIN" ]; then drop_lock "$RUN/core.lock"; return 0; fi
-    img=$(cat "$CONF/xray_sqfs" 2>/dev/null)
+    img=$(cat "$CONF/xray_sqfs" 2>/dev/null || :)
     if [ -n "$img" ] && [ -f "$img" ] && [ "${XBIN##*/}" = xray ] && loop_ok && core_mount "$img" "${XBIN%/xray}" >/dev/null; then
         rm -f "$RUN/xray_ver"; drop_lock "$RUN/core.lock"; return 0
     fi
@@ -586,7 +586,7 @@ cmd_edition() {
         *) die "syncvpn edition auto|full|lite" ;;
     esac
     [ -s "$CONF/sub_url" ] || die "сначала добавьте ключ"
-    prev=$(cat "$CONF/edition" 2>/dev/null); was=$(edition)
+    prev=$(cat "$CONF/edition" 2>/dev/null || :); was=$(edition)
     core_was="$(xray_version) $(core_edition)"
     lock || exit 1
     if [ "$1" = auto ]; then rm -f "$CONF/edition"; else echo "$1" > "$CONF/edition"; fi

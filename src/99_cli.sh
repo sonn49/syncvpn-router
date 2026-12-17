@@ -8,7 +8,7 @@ case "$1" in
     ui-save)      cmd_ui_save "$2" ;;
     ui-job)       cmd_ui_job "$2" "$3" ;;
     ui-apply)     cmd_ui_apply ;;
-    ui-key)       key=$(cat "$RUN/ui-key" 2>/dev/null); rm -f "$RUN/ui-key"; cmd_ui_key "$key" ;;
+    ui-key)       key=$(cat "$RUN/ui-key" 2>/dev/null || :); rm -f "$RUN/ui-key"; cmd_ui_key "$key" ;;
     ui-install)   install_ui ;;
     cron-install) cron_install ;;
     cgi)          cmd_cgi ;;

@@ -374,7 +374,7 @@ detect_platform() {
         JOURNAL=/tmp/syncvpn-access.log
         CRONTAB=/opt/var/spool/cron/crontabs/root
         UI_DIR=/opt/share/syncvpn-ui
-        KEENETIC_MODE=$(cat "$CONF/keenetic_mode" 2>/dev/null)
+        KEENETIC_MODE=$(cat "$CONF/keenetic_mode" 2>/dev/null || :)
         if [ -z "$KEENETIC_MODE" ]; then
             if [ -x /opt/sbin/xkeen ] && [ -x /opt/etc/init.d/S05xkeen ]; then
                 KEENETIC_MODE=xkeen
@@ -525,15 +525,15 @@ hwid() {
         h=$(uci -q show netshift 2>/dev/null | sed -n "s/^netshift\.[^.]*\.subscription_hwid='\(.*\)'$/\1/p" | head -n1)
         if [ -z "$h" ]; then
             if [ -f /sys/class/net/eth0/address ]; then m=$(cat /sys/class/net/eth0/address)
-            else m=$(cat /sys/class/net/br-lan/address 2>/dev/null); fi
-            model=$(cat /tmp/sysinfo/model 2>/dev/null)
+            else m=$(cat /sys/class/net/br-lan/address 2>/dev/null || :); fi
+            model=$(cat /tmp/sysinfo/model 2>/dev/null || :)
             r=$(printf '%s-%s' "$m" "${model:-OpenWrt Router}" | md5sum | cut -c1-16)
             h="$(echo "$r" | cut -c1-4)-$(echo "$r" | cut -c5-8)-$(echo "$r" | cut -c9-12)-$(echo "$r" | cut -c13-16)"
         fi
         echo "$h"; return
     fi
     for i in $(lan_ifaces) br-lan br0 eth0 end0 enp1s0; do
-        m=$(cat "/sys/class/net/$i/address" 2>/dev/null)
+        m=$(cat "/sys/class/net/$i/address" 2>/dev/null || :)
         [ -n "$m" ] && [ "$m" != "00:00:00:00:00:00" ] && { echo "$m" | tr -d ':' | tr 'abcdef' 'ABCDEF'; return; }
     done
     if [ -r /etc/machine-id ]; then
@@ -547,7 +547,7 @@ mem_kb() { awk '/^MemTotal:/ {print $2; ok=1} END {if (!ok) print 0}' /proc/memi
 
 edition_set() {
     local e
-    e=$(cat "$CONF/edition" 2>/dev/null)
+    e=$(cat "$CONF/edition" 2>/dev/null || :)
     case "$e" in full|lite) echo "$e" ;; *) echo auto ;; esac
 }
 
@@ -584,7 +584,7 @@ device_info() {
             . /etc/openwrt_release 2>/dev/null
             DEV_OS="OpenWrt"
             DEV_OS_VER="${DISTRIB_RELEASE:-unknown}"
-            DEV_MODEL=$(cat /tmp/sysinfo/model 2>/dev/null) ;;
+            DEV_MODEL=$(cat /tmp/sysinfo/model 2>/dev/null || :) ;;
         keenetic)
             info=$(ndmc -c 'show version' 2>/dev/null)
             DEV_OS="Keenetic OS"
@@ -800,7 +800,7 @@ install_xray() {
     if [ "$ed" = lite ]; then name="xray-lite-$XRAY_VERSION-$arch"; else name="xray-$XRAY_VERSION-$arch"; fi
     fetch_sums || return 1
     if [ "$PLATFORM" = openwrt ]; then
-        was=$(cat "$CONF/xray_path" 2>/dev/null)
+        was=$(cat "$CONF/xray_path" 2>/dev/null || :)
         free_kb=$(df -Pk /usr/bin 2>/dev/null | awk 'END {print $4}')
         case "$free_kb" in ''|*[!0-9]*) free_kb=0 ;; esac
         old_kb=0
@@ -923,7 +923,7 @@ hosts_tsv() {
 
 fw_mode_set() {
     local m
-    m=$(cat "$CONF/fw_mode" 2>/dev/null)
+    m=$(cat "$CONF/fw_mode" 2>/dev/null || :)
     case "$m" in tproxy|redirect) echo "$m" ;; *) echo auto ;; esac
 }
 
@@ -1835,7 +1835,7 @@ parse_universal_uris() {
 
 fetch_bundle() {
     local url target ua_plat xv
-    url=${NEW_URL:-$(cat "$CONF/sub_url" 2>/dev/null)}
+    url=${NEW_URL:-$(cat "$CONF/sub_url" 2>/dev/null || :)}
     [ -n "$url" ] || die "нет ссылки подписки или ключа"
     device_info
     echo "$DEV_MODEL" > "$RUN/model.n" && put "$RUN/model.n" "$CONF/model"
@@ -3834,7 +3834,7 @@ cmd_ensure_core() {
     done
     XBIN=$(xray_path)
     if [ -x "$XBIN" ]; then drop_lock "$RUN/core.lock"; return 0; fi
-    img=$(cat "$CONF/xray_sqfs" 2>/dev/null)
+    img=$(cat "$CONF/xray_sqfs" 2>/dev/null || :)
     if [ -n "$img" ] && [ -f "$img" ] && [ "${XBIN##*/}" = xray ] && loop_ok && core_mount "$img" "${XBIN%/xray}" >/dev/null; then
         rm -f "$RUN/xray_ver"; drop_lock "$RUN/core.lock"; return 0
     fi
@@ -4252,7 +4252,7 @@ cmd_edition() {
         *) die "syncvpn edition auto|full|lite" ;;
     esac
     [ -s "$CONF/sub_url" ] || die "сначала добавьте ключ"
-    prev=$(cat "$CONF/edition" 2>/dev/null); was=$(edition)
+    prev=$(cat "$CONF/edition" 2>/dev/null || :); was=$(edition)
     core_was="$(xray_version) $(core_edition)"
     lock || exit 1
     if [ "$1" = auto ]; then rm -f "$CONF/edition"; else echo "$1" > "$CONF/edition"; fi
@@ -4437,7 +4437,7 @@ case "$1" in
     ui-save)      cmd_ui_save "$2" ;;
     ui-job)       cmd_ui_job "$2" "$3" ;;
     ui-apply)     cmd_ui_apply ;;
-    ui-key)       key=$(cat "$RUN/ui-key" 2>/dev/null); rm -f "$RUN/ui-key"; cmd_ui_key "$key" ;;
+    ui-key)       key=$(cat "$RUN/ui-key" 2>/dev/null || :); rm -f "$RUN/ui-key"; cmd_ui_key "$key" ;;
     ui-install)   install_ui ;;
     cron-install) cron_install ;;
     cgi)          cmd_cgi ;;

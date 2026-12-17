@@ -53,7 +53,7 @@ detect_platform() {
         JOURNAL=/tmp/syncvpn-access.log
         CRONTAB=/opt/var/spool/cron/crontabs/root
         UI_DIR=/opt/share/syncvpn-ui
-        KEENETIC_MODE=$(cat "$CONF/keenetic_mode" 2>/dev/null)
+        KEENETIC_MODE=$(cat "$CONF/keenetic_mode" 2>/dev/null || :)
         if [ -z "$KEENETIC_MODE" ]; then
             if [ -x /opt/sbin/xkeen ] && [ -x /opt/etc/init.d/S05xkeen ]; then
                 KEENETIC_MODE=xkeen
@@ -204,15 +204,15 @@ hwid() {
         h=$(uci -q show netshift 2>/dev/null | sed -n "s/^netshift\.[^.]*\.subscription_hwid='\(.*\)'$/\1/p" | head -n1)
         if [ -z "$h" ]; then
             if [ -f /sys/class/net/eth0/address ]; then m=$(cat /sys/class/net/eth0/address)
-            else m=$(cat /sys/class/net/br-lan/address 2>/dev/null); fi
-            model=$(cat /tmp/sysinfo/model 2>/dev/null)
+            else m=$(cat /sys/class/net/br-lan/address 2>/dev/null || :); fi
+            model=$(cat /tmp/sysinfo/model 2>/dev/null || :)
             r=$(printf '%s-%s' "$m" "${model:-OpenWrt Router}" | md5sum | cut -c1-16)
             h="$(echo "$r" | cut -c1-4)-$(echo "$r" | cut -c5-8)-$(echo "$r" | cut -c9-12)-$(echo "$r" | cut -c13-16)"
         fi
         echo "$h"; return
     fi
     for i in $(lan_ifaces) br-lan br0 eth0 end0 enp1s0; do
-        m=$(cat "/sys/class/net/$i/address" 2>/dev/null)
+        m=$(cat "/sys/class/net/$i/address" 2>/dev/null || :)
         [ -n "$m" ] && [ "$m" != "00:00:00:00:00:00" ] && { echo "$m" | tr -d ':' | tr 'abcdef' 'ABCDEF'; return; }
     done
     if [ -r /etc/machine-id ]; then
@@ -226,7 +226,7 @@ mem_kb() { awk '/^MemTotal:/ {print $2; ok=1} END {if (!ok) print 0}' /proc/memi
 
 edition_set() {
     local e
-    e=$(cat "$CONF/edition" 2>/dev/null)
+    e=$(cat "$CONF/edition" 2>/dev/null || :)
     case "$e" in full|lite) echo "$e" ;; *) echo auto ;; esac
 }
 
@@ -263,7 +263,7 @@ device_info() {
             . /etc/openwrt_release 2>/dev/null
             DEV_OS="OpenWrt"
             DEV_OS_VER="${DISTRIB_RELEASE:-unknown}"
-            DEV_MODEL=$(cat /tmp/sysinfo/model 2>/dev/null) ;;
+            DEV_MODEL=$(cat /tmp/sysinfo/model 2>/dev/null || :) ;;
         keenetic)
             info=$(ndmc -c 'show version' 2>/dev/null)
             DEV_OS="Keenetic OS"
@@ -479,7 +479,7 @@ install_xray() {
     if [ "$ed" = lite ]; then name="xray-lite-$XRAY_VERSION-$arch"; else name="xray-$XRAY_VERSION-$arch"; fi
     fetch_sums || return 1
     if [ "$PLATFORM" = openwrt ]; then
-        was=$(cat "$CONF/xray_path" 2>/dev/null)
+        was=$(cat "$CONF/xray_path" 2>/dev/null || :)
         free_kb=$(df -Pk /usr/bin 2>/dev/null | awk 'END {print $4}')
         case "$free_kb" in ''|*[!0-9]*) free_kb=0 ;; esac
         old_kb=0

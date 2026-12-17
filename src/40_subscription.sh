@@ -305,7 +305,7 @@ parse_universal_uris() {
 
 fetch_bundle() {
     local url target ua_plat xv
-    url=${NEW_URL:-$(cat "$CONF/sub_url" 2>/dev/null)}
+    url=${NEW_URL:-$(cat "$CONF/sub_url" 2>/dev/null || :)}
     [ -n "$url" ] || die "нет ссылки подписки или ключа"
     device_info
     echo "$DEV_MODEL" > "$RUN/model.n" && put "$RUN/model.n" "$CONF/model"

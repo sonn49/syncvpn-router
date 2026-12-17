@@ -1,6 +1,6 @@
 fw_mode_set() {
     local m
-    m=$(cat "$CONF/fw_mode" 2>/dev/null)
+    m=$(cat "$CONF/fw_mode" 2>/dev/null || :)
     case "$m" in tproxy|redirect) echo "$m" ;; *) echo auto ;; esac
 }
 
