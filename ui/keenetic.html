@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SyncVPN на роутере</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 26'%3E%3Cg transform='translate(6.5) skewX(-14)'%3E%3Crect fill='%23e35d38' x='9' width='20' height='11.5' rx='5.75'/%3E%3Crect fill='%23888' y='14.5' width='20' height='11.5' rx='5.75'/%3E%3C/g%3E%3C/svg%3E">
+<!-- Страница SyncVPN для роутера: собирает router/build.py --ui из ui/keenetic.html + ui/app.css + ui/app.js. -->
+<style>
+html, body { margin: 0; }
+body { background: #f4f5f7; }
+@media (prefers-color-scheme: dark) { body { background: #121315; } }
+/*APP_CSS*/
+</style>
+</head>
+<body>
+<div id="app" class="page"></div>
+<script>
+/*APP_JS*/
+</script>
+<script>
+"use strict";
+(function () {
+  function api(q, body) {
+    return fetch("api.cgi?" + q, { method: body === undefined ? "GET" : "POST", body: body, headers: { "X-SyncVPN": "1" }, cache: "no-store" })
+      .then(function (r) {
+        if (!r.ok) return r.text().then(function (t) { throw new Error((t || "").trim() || ("HTTP " + r.status)); });
+        return r.json();
+      });
+  }
+  var root = document.getElementById("app");
+  var mq = window.matchMedia ? matchMedia("(prefers-color-scheme: dark)") : null;
+  var qTheme = /[?&]theme=(light|dark)\b/.exec(location.search);
+  function applyTheme(pref) {
+    var mode = qTheme ? qTheme[1] : (pref || (function () { try { return localStorage.getItem("svpn.theme") || "auto"; } catch (e) { return "auto"; } })());
+    var dark = mode === "dark" || (mode !== "light" && mq && mq.matches);
+    root.setAttribute("data-theme", dark ? "dark" : "light");
+    document.body.style.background = dark ? "#121315" : "#f4f5f7";
+  }
+  applyTheme();
+  if (mq && mq.addEventListener) mq.addEventListener("change", function () { applyTheme(); });
+  SyncVPNApp.mount(root, {
+    platform: "standalone",
+    setTheme: function (pref) { qTheme = null; try { localStorage.setItem("svpn.theme", pref); } catch (e) {} applyTheme(pref); },
+    state: function () { return api("state"); },
+    log: function () { return api("log"); },
+    doctor: function () { return api("doctor"); },
+    job: function (cmd, arg) { return api("job=" + encodeURIComponent(cmd) + (arg ? "&arg=" + encodeURIComponent(arg) : ""), ""); },
+    save: function (text) { return api("save", text); }
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install jq
+        run: sudo apt-get update && sudo apt-get install -y jq
+      - name: Check syncvpn.sh build & syntax
+        run: |
+          python3 build.py --check
+          sh -n syncvpn.sh
+          sh -n mikrotik/entrypoint.sh
+      - name: Run unit & security tests
+        run: node --test tests/devices.test.js
+      - name: Run router regression suite
+        run: sh tests/regression.sh

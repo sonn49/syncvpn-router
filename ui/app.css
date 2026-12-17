@@ -1,0 +1,262 @@
+/* SyncVPN на роутере — панель (общая для LuCI и Keenetic). Всё внутри .svpn, чтобы тема LuCI не мешала.
+   Логотип — знак (две наклонные капсулы) + строчное «syncvpn» Unbounded 500 одним цветом (как лендинг и кабинет);
+   шрифт слова вшит ниже: router/tools/build_wordmark.py. */
+/*WORDMARK*/@font-face { font-family: "SV Wordmark"; font-weight: 500; font-display: block;
+  src: url(data:font/woff2;base64,d09GMgABAAAAAAOkAA8AAAAABlQAAANKAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGhYbgUocMAZgP1NUQVQqAFwRCAqEPIN3ATYCJAMcCxAABCAFUAcgG/oEUZQOynMUPxKqm+OYXsklRtKaTM9YvUzrR6cIorX/rJ7dT3xIClAxsEVH7I/1sQvRk0FQibzswLp8WIN5N4uhAK5UW4LiXAD/E5fj3/wEL/76ZmPvJkhZiF0Y8MRwCwaSaBiIBkxZN/RPTcY8uT+nlZFBLypQC0hCKBcC1XobIpswacYCrdaX7Nuh1Y6YA7u0kkNRCMT2jft2qUQg5JJKoVKyRI51DihXDkVR/ELx4w3/OCq+R0mX8ZNnP9CZ32lpVwPgGVWuzOchwY3sP9S++kNdsC4rsTtP7+JTGelcWoLpsEmsMjgWMnL4A8waO4vX1jua/Vjgyf8JEQLS0PQPusmEUCnQSqCTdHjzlgORIwmIyvgXJGRoJRNoJTcF9Sol5dbbZY/9DjlahL65uLN/355dO8T+Ssw9swGhAtSjGo+ISkAOCMnOTd3KWyobGwdWNuW7v7r+qrr1m2+iplSqafv664W4B99QWtjOENqXSz1X4xem6my9VoB+dsCeVgr6qbXT2f3lpfe+M+vk9YNc8QY+XROUdsu2R831F/maqPlgZGDg7betFDe6W2iLN5wC2sJNnHMYPhmX2ujJxBy6UeMznaj80vPX14GR+IijZ6xreFaPVWjiqHtgU3BIYOMokBjaYx2eiXUbOwi3tjfyVFUDTYw7Gk41cgi3W4HITcfk99FjJVWnPjm2FkV+luklPdw8XXRd1ZUBo3RsCFCWZwexNh1bSWhJjhlL36eE+jdWu3n5V7q7NIaGOA2n+ntXugU0Doboq4Iu6jo6furWIJVqDQBNaPqjVQHIzKKVc1CbZkLyiH5AhNZk2C/INHBxFUvYKg7IFHQkOktH21XTCvBpVgsN79ILDAqZNHR0YpvaOAiEjOH6FlwYOkVT3QXSB87fvi2STXdIpuuQhyXTEH5p8SjA1lb79PwQLPB9h9wcAoW4u/9W64+0VuCUQDw/GHN5nmI1ecR/lVn2G3w7+lI9/Nr14aeyAkzv0xSUSyA48K2zucrk6f1xKRX6g8xMv+qe/tcr62Z0+lTH9Iuy9IcqgQoDZSDErkxvmcirJPUQQuRq1QOVX6mDeTba7KAd1tpnsY222myLA2baaIOtDtopA4pbBjMAAAA=) format("woff2"); }/*/WORDMARK*/
+.svpn {
+  --bg: #f4f5f7; --card: #fff; --card2: #f7f8fa; --text: #1b1d21; --muted: #6b7280; --line: #e5e7eb;
+  --accent: #e35d38; --accent-ink: #b83d1a; --accent-bg: rgba(227,93,56,.09); --on: #fff;
+  --ok: #16a34a; --ok-bg: rgba(22,163,74,.11); --warn: #c27803; --warn-bg: rgba(217,119,6,.12);
+  --bad: #dc2626; --bad-bg: rgba(220,38,38,.1); --field: #fff; --shadow: 0 1px 2px rgba(16,24,40,.05);
+  color: var(--text); font: 14.5px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  -webkit-font-smoothing: antialiased; text-align: left;
+}
+.svpn[data-theme="dark"] {
+  --bg: #121315; --card: #1b1d20; --card2: #222428; --text: #ececee; --muted: #9a9ea6; --line: #2d3035;
+  --field: #15171a; --ok: #22c55e; --ok-bg: rgba(34,197,94,.13); --warn: #f5a524; --warn-bg: rgba(245,165,36,.13);
+  --bad: #f87171; --bad-bg: rgba(248,113,113,.13); --accent-bg: rgba(227,93,56,.16); --accent-ink: #f27b52; --shadow: none;
+}
+.svpn * { box-sizing: border-box; }
+.svpn [hidden] { display: none !important; }
+.svpn.page { background: var(--bg); min-height: 100vh; }
+.svpn .wrap { max-width: 980px; margin: 0 auto; padding: 18px 16px 48px; }
+.svpn.inluci .wrap { padding: 4px 0 32px; max-width: none; }
+.svpn a { color: var(--accent-ink); text-decoration: none; cursor: pointer; }
+.svpn h2 { font-size: 15.5px; font-weight: 650; margin: 0 0 10px; letter-spacing: .1px; }
+.svpn .muted { color: var(--muted); }
+.svpn .small { font-size: 13px; }
+.svpn .mono { font: 12.5px/1.4 ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+.svpn .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.svpn .grow { flex: 1; min-width: 0; }
+
+/* Шапка */
+.svpn .top { display: flex; align-items: center; gap: 10px; margin: 2px 0 14px; }
+.svpn .brand { display: inline-flex; align-items: center; gap: 8px; color: var(--text); }
+.svpn .logo { height: 22px; width: auto; flex: none; display: block; }
+.svpn .logo .a { fill: var(--accent); } .svpn .logo .b { fill: currentColor; }
+.svpn .logo.off .a { fill: color-mix(in srgb, currentColor 24%, transparent); }
+.svpn .word { font-family: "SV Wordmark", system-ui, sans-serif; font-weight: 500; font-size: 21px; line-height: 1; letter-spacing: -0.03em; white-space: nowrap; }
+.svpn .top .where { color: var(--muted); font-size: 14px; margin-left: 2px; padding-top: 2px; }
+.svpn .ver { margin-left: auto; color: var(--muted); font-size: 12.5px; text-align: right; }
+@media (max-width: 560px) { .svpn .ver { display: none; } }
+
+/* Карточки */
+.svpn .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; margin-bottom: 12px; box-shadow: var(--shadow); }
+.svpn .card.tight { padding: 12px 14px; }
+
+/* Главный блок: кнопка питания, состояние, скорость */
+.svpn .hero { display: grid; grid-template-columns: auto 1fr auto; gap: 16px; align-items: center; }
+.svpn .power { width: 64px; height: 64px; border-radius: 50%; border: 0; cursor: pointer; display: grid; place-items: center;
+  background: var(--card2); color: var(--muted); box-shadow: inset 0 0 0 2px var(--line); transition: .2s; padding: 0; }
+.svpn .power svg { width: 28px; height: 28px; }
+.svpn .power.on { background: var(--ok); color: #fff; box-shadow: 0 6px 18px rgba(22,163,74,.28); }
+.svpn .power.bad { background: var(--bad); color: #fff; box-shadow: none; }
+.svpn .power:disabled { opacity: .6; cursor: progress; }
+.svpn .state { font-size: 18px; font-weight: 650; }
+.svpn .sub1 { margin-top: 3px; overflow-wrap: anywhere; }
+.svpn .sub2 { margin-top: 4px; color: var(--muted); font-size: 13px; }
+.svpn .speed { text-align: right; font-variant-numeric: tabular-nums; min-width: 140px; }
+.svpn .speed b { font-size: 17px; font-weight: 650; }
+.svpn .speed .l { color: var(--muted); font-size: 12px; }
+.svpn .spark { display: block; width: 140px; height: 30px; margin: 4px 0 0 auto; }
+.svpn .spark path { fill: none; stroke: var(--ok); stroke-width: 1.6; }
+.svpn .spark path.u { stroke: var(--accent); opacity: .7; }
+@media (max-width: 620px) {
+  .svpn .hero { grid-template-columns: auto 1fr; }
+  .svpn .speed { grid-column: 1 / -1; text-align: left; display: flex; flex-wrap: wrap; gap: 0 18px; align-items: center; }
+  .svpn .speed > div:first-child { white-space: nowrap; }
+  .svpn .speed > span { margin-left: auto; }
+  .svpn .speed > .l { order: 3; flex-basis: 100%; }
+  .svpn .spark { margin: 0; }
+}
+
+/* Подписка */
+.svpn .subline { display: flex; gap: 8px 22px; flex-wrap: wrap; align-items: center; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 13.5px; }
+.svpn .subline .it { display: flex; flex-direction: column; min-width: 0; }
+.svpn .subline .it span { color: var(--muted); font-size: 12px; }
+.svpn .subline .upd { display: flex; align-items: center; gap: 10px; }
+.svpn .bar { height: 5px; background: var(--card2); border-radius: 3px; overflow: hidden; margin-top: 4px; min-width: 120px; }
+.svpn .bar i { display: block; height: 100%; background: var(--ok); border-radius: 3px; }
+.svpn .bar i.warn { background: var(--warn); } .svpn .bar i.bad { background: var(--bad); }
+.svpn .iconbtn { border: 1px solid var(--line); background: var(--field); color: var(--text); width: 32px; height: 32px; border-radius: 9px;
+  display: inline-grid; place-items: center; cursor: pointer; padding: 0; }
+.svpn .iconbtn svg { width: 16px; height: 16px; }
+.svpn .iconbtn:disabled { opacity: .5; cursor: progress; }
+.svpn .spinning svg { animation: svr 1s linear infinite; }
+@keyframes svr { to { transform: rotate(1turn); } }
+
+/* Плашки */
+.svpn .banner { border-radius: 12px; padding: 10px 14px; margin-bottom: 12px; font-size: 13.5px; display: flex; gap: 10px; align-items: flex-start; }
+.svpn .banner.info { background: var(--accent-bg); }
+.svpn .banner.warn { background: var(--warn-bg); }
+.svpn .banner.bad { background: var(--bad-bg); }
+.svpn .banner b { font-weight: 650; }
+.svpn .banner .x { margin-left: auto; color: var(--muted); cursor: pointer; }
+
+/* Вкладки */
+.svpn .tabs { display: flex; gap: 4px; margin: 4px 0 12px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--line); }
+.svpn .tabs::-webkit-scrollbar { display: none; }
+.svpn .tab { border: 0; background: none; color: var(--muted); font: inherit; font-weight: 550; padding: 9px 12px; cursor: pointer;
+  border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; border-radius: 0; }
+.svpn .tab.on { color: var(--text); border-bottom-color: var(--accent); }
+.svpn .tab .cnt { font-size: 11.5px; color: var(--muted); margin-left: 4px; }
+@media (max-width: 560px) { .svpn .tabs { gap: 0; } .svpn .tab { padding: 9px 5px; font-size: 13px; } .svpn .tab .cnt { display: none; } }
+@media (max-width: 370px) { .svpn .tab { padding: 9px 3px; } }
+
+/* Кнопки, поля */
+.svpn .btn { font: inherit; font-size: 14px; border: 1px solid var(--line); background: var(--field); color: var(--text); border-radius: 10px;
+  padding: 7px 13px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; line-height: 1.3; min-height: 34px; }
+.svpn .btn:hover { border-color: var(--muted); }
+.svpn .btn.primary { background: var(--text); border-color: var(--text); color: var(--bg); font-weight: 600; }
+.svpn .btn.go { background: var(--ok); border-color: var(--ok); color: #fff; font-weight: 600; }
+.svpn .btn.danger { color: var(--bad); }
+.svpn .btn:disabled { opacity: .42; cursor: default; }
+.svpn .btn svg { width: 15px; height: 15px; }
+.svpn .inp, .svpn .sel, .svpn .ta { font: inherit; font-size: 14px; color: var(--text); background: var(--field); border: 1px solid var(--line);
+  border-radius: 10px; padding: 7px 10px; min-height: 34px; width: auto; max-width: 100%; margin: 0; box-shadow: none; height: auto; }
+.svpn .inp:focus, .svpn .sel:focus, .svpn .ta:focus { outline: 2px solid var(--accent-bg); border-color: var(--accent); }
+.svpn .ta { width: 100%; min-height: 104px; resize: vertical; font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; display: block; }
+.svpn .sel { padding-right: 26px; }
+.svpn label.f { display: block; font-weight: 600; margin: 14px 0 5px; }
+.svpn .hint { color: var(--muted); font-size: 12.5px; margin-top: 4px; }
+.svpn .switch { position: relative; width: 40px; height: 23px; flex: none; display: inline-block; }
+.svpn .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+.svpn .switch i { position: absolute; inset: 0; background: var(--line); border-radius: 12px; transition: .2s; cursor: pointer; }
+.svpn .switch i::after { content: ""; position: absolute; left: 3px; top: 3px; width: 17px; height: 17px; border-radius: 50%; background: #fff; transition: .2s; box-shadow: 0 1px 2px rgba(0,0,0,.2); }
+.svpn .switch input:checked + i { background: var(--ok); }
+.svpn .switch input:disabled + i { cursor: not-allowed; opacity: .55; }
+.svpn .switch input:checked + i::after { transform: translateX(17px); }
+.svpn .setting { display: flex; gap: 14px; align-items: flex-start; padding: 12px 0; border-top: 1px solid var(--line); }
+.svpn .setting:first-of-type { border-top: 0; }
+.svpn .setting .grow b { display: block; font-weight: 600; }
+
+/* Серверы */
+.svpn .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+.svpn .toolbar .note { flex: 1 1 260px; min-width: 0; }
+.svpn .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 9px; }
+.svpn .srv { position: relative; background: var(--card); border: 1.5px solid var(--line); border-radius: 12px; padding: 10px 12px 9px;
+  cursor: pointer; transition: border-color .15s, background .15s; min-width: 0; user-select: none; text-align: left; font: inherit; color: inherit; }
+.svpn .srv:hover { border-color: var(--muted); }
+.svpn .srv.sel { border-color: var(--accent); background: var(--accent-bg); }
+.svpn .srv.busy { opacity: .6; pointer-events: none; }
+.svpn .srv .nm { display: flex; align-items: center; gap: 7px; font-weight: 600; font-size: 14.5px; min-width: 0; }
+.svpn .srv .nm span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.svpn .srv .ft { display: flex; align-items: center; justify-content: space-between; margin-top: 7px; gap: 6px; }
+.svpn .srv .pr { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.svpn .srv .chk { position: absolute; top: 8px; right: 9px; color: var(--accent); }
+.svpn .srv .chk svg { width: 15px; height: 15px; }
+.svpn .srv.auto { grid-column: 1 / -1; }
+.svpn .pool { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.svpn .pool span { font-size: 12px; padding: 2px 8px; border-radius: 20px; background: var(--card2); color: var(--muted); white-space: nowrap; }
+.svpn .pool span.cur { background: var(--ok-bg); color: var(--ok); font-weight: 600; }
+.svpn .pool span.dead { text-decoration: line-through; opacity: .7; }
+.svpn .flag { font-size: 17px; line-height: 1; flex: none; }
+.svpn .flag.code { font-size: 10.5px; font-weight: 700; border-radius: 4px; padding: 2px 4px; background: var(--card2); color: var(--muted); letter-spacing: .3px; }
+.svpn .ms { font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; padding: 2px 9px; border-radius: 20px;
+  background: var(--card2); color: var(--muted); white-space: nowrap; border: 0; cursor: pointer; font-family: inherit; }
+.svpn .ms.ok { background: var(--ok-bg); color: var(--ok); }
+.svpn .ms.warn { background: var(--warn-bg); color: var(--warn); }
+.svpn .ms.bad { background: var(--bad-bg); color: var(--bad); }
+.svpn .grp { margin: 16px 0 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--muted); font-size: 13px; cursor: pointer; }
+.svpn .grp b { color: var(--text); font-weight: 600; white-space: nowrap; flex-shrink: 0; }
+
+/* Режим */
+.svpn .opt { display: flex; gap: 11px; padding: 11px 13px; border: 1.5px solid var(--line); border-radius: 12px; margin-bottom: 8px; cursor: pointer; }
+.svpn .opt.on { border-color: var(--accent); background: var(--accent-bg); }
+.svpn .opt input { accent-color: var(--accent); margin: 3px 0 0; flex: none; }
+.svpn .opt b { font-weight: 600; }
+.svpn .opt span { color: var(--muted); font-size: 13px; display: block; }
+
+/* Через сервер */
+.svpn .via { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; margin-bottom: 6px; }
+@media (max-width: 560px) { .svpn .via { grid-template-columns: 1fr auto; } .svpn .via .sel { grid-column: 1; } }
+
+/* Нижняя панель сохранения */
+/* Только когда есть что сохранить (или идёт применение): всплывает снизу и не висит над страницей «Всё сохранено». */
+.svpn .savebar { display: none; }
+.svpn .savebar.show { position: sticky; bottom: 12px; z-index: 5; display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap;
+  margin-top: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px 14px;
+  box-shadow: 0 6px 28px rgba(0,0,0,.18); animation: svpn-up .16s ease-out; }
+@keyframes svpn-up { from { transform: translateY(8px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .svpn .savebar.show { animation: none; } }
+
+/* Журнал */
+.svpn .log { width: 100%; border-collapse: collapse; font-size: 13px; }
+.svpn .log td { padding: 6px 6px; border-top: 1px solid var(--line); vertical-align: top; }
+.svpn .log tr:first-child td { border-top: 0; }
+.svpn .log .t { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; width: 1%; }
+.svpn .log .d { color: var(--muted); max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.svpn .log .s { overflow-wrap: anywhere; }
+.svpn .log .r { white-space: nowrap; width: 1%; }
+.svpn .tag { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 20px; background: var(--card2); white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+.svpn .tag.vpn { background: var(--ok-bg); color: var(--ok); }
+.svpn .tag.dir { background: var(--card2); color: var(--muted); }
+.svpn .tag.blk { background: var(--bad-bg); color: var(--bad); }
+.svpn .dots { border: 0; background: none; color: var(--muted); cursor: pointer; padding: 0 6px; font-size: 18px; line-height: 1; font-family: inherit; }
+/* Телефон: строка журнала — две строчки (время · устройство / сайт), маршрут и ⋯ справа; в таблице сайт сжимался до буквы. */
+@media (max-width: 560px) {
+  .svpn .log, .svpn .log tbody { display: block; }
+  .svpn .log tr { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 2px 8px; padding: 8px 0; border-top: 1px solid var(--line); }
+  .svpn .log tr:first-child { border-top: 0; }
+  .svpn .log td { display: block; padding: 0; border: 0; width: auto; }
+  .svpn .log .t { grid-area: 1 / 1; }
+  .svpn .log .d { grid-area: 1 / 2; max-width: none; }
+  .svpn .log .s { grid-area: 2 / 1 / 3 / 3; }
+  .svpn .log td:nth-child(4) { grid-area: 1 / 3 / 3 / 4; }
+  .svpn .log td:nth-child(5) { grid-area: 1 / 4 / 3 / 5; }
+  .svpn .log .tag { max-width: 130px; }
+}
+.svpn .pop.float { position: fixed; z-index: 900; background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 8px 28px rgba(0,0,0,.14); padding: 4px; min-width: 200px; }
+.svpn .pop.float button { display: block; width: 100%; text-align: left; border: 0; background: none; color: var(--text); padding: 7px 10px; border-radius: 7px; cursor: pointer; font: inherit; font-size: 13.5px; }
+.svpn .pop.float button:hover { background: var(--card2); }
+.svpn .ev { display: flex; gap: 12px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
+.svpn .ev:first-child { border-top: 0; }
+.svpn .ev .t { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; min-width: 84px; }
+
+/* Устройства */
+.svpn .dev { display: flex; align-items: center; gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); }
+.svpn .dev:first-child { border-top: 0; }
+.svpn .dev .grow span { display: block; color: var(--muted); font-size: 12.5px; }
+.svpn .extra-devs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+.svpn .extra-devs .hint { margin: 0 4px 0 0; }
+.svpn .chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px 3px 10px; border-radius: 20px; background: var(--card2); border: 1px solid var(--line); font-size: 12.5px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+.svpn .chip button { border: 0; background: none; color: var(--muted); cursor: pointer; padding: 0 2px; font-size: 13px; line-height: 1; }
+.svpn .chip button:hover { color: var(--bad); }
+
+/* Сведения */
+.svpn .kv { display: grid; grid-template-columns: minmax(140px, 32%) 1fr; gap: 7px 14px; font-size: 14px; }
+.svpn .kv dt { color: var(--muted); }
+.svpn .kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 560px) { .svpn .kv { grid-template-columns: 1fr; gap: 1px; } .svpn .kv dd { margin-bottom: 8px; } .svpn .card { padding: 14px; } }
+
+.svpn pre.out { white-space: pre-wrap; margin: 12px 0 0; padding: 9px 11px; border-radius: 10px; font: 12.5px/1.45 ui-monospace, Menlo, Consolas, monospace; background: var(--card2); max-height: 260px; overflow: auto; }
+.svpn pre.out.ok { background: var(--ok-bg); } .svpn pre.out.bad { background: var(--bad-bg); }
+.svpn .empty { color: var(--muted); padding: 18px 4px; text-align: center; }
+.svpn .spin { display: inline-block; width: 13px; height: 13px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: svr .8s linear infinite; vertical-align: -2px; flex: none; }
+
+/* Всплывающие сообщения */
+.svpn .toasts { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 1000; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; width: max-content; max-width: calc(100vw - 32px); }
+.svpn .toast { background: #1f2329; color: #fff; border: 1px solid rgba(255,255,255,.12); padding: 9px 14px; border-radius: 10px; font-size: 13.5px; box-shadow: 0 8px 24px rgba(0,0,0,.25); pointer-events: auto; display: flex; gap: 8px; align-items: center; }
+.svpn .toast.bad { background: #b42318; border-color: transparent; } .svpn .toast.ok { background: #15803d; border-color: transparent; }
+
+.svpn .nowrap { white-space: nowrap; }
+.svpn .inp.grow { flex: 1 1 200px; min-width: 0; }
+.svpn .onboard { display: flex; flex-direction: column; gap: 12px; }
+.svpn .onboard .title { font-size: 19px; font-weight: 650; }
+.svpn .onboard .trial-row { padding-top: 10px; border-top: 1px solid var(--line); }
+.svpn .btn.accent { background: #c94925; border-color: #c94925; color: #fff; font-weight: 600; }
+.svpn .btn.accent:hover { background: #b63f1e; border-color: #b63f1e; }
+.svpn .theme-seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--card2); }
+.svpn .theme-seg button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; padding: 5px 11px; cursor: pointer; }
+.svpn .theme-seg button.on { background: var(--card); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+.svpn .doc-list { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.svpn .doc-row { display: flex; gap: 10px; align-items: flex-start; padding: 7px 10px; border-radius: 9px; background: var(--card2); font-size: 13px; }
+.svpn .doc-row .st { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 6px; flex: none; margin-top: 1px; }
+.svpn .doc-row .st.OK { background: var(--ok-bg); color: var(--ok); }
+.svpn .doc-row .st.WARN { background: var(--warn-bg); color: var(--warn); }
+.svpn .doc-row .st.FAIL { background: var(--bad-bg); color: var(--bad); }
+.svpn .doc-row .fix { color: var(--muted); font-size: 12px; margin-top: 2px; }
+@media (max-width: 480px) {
+  .svpn .onboard .btn, .svpn .dev-add .btn { width: 100%; justify-content: center; }
+}

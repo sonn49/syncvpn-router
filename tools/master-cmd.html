@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SyncVPN Router — Генератор команд для мастера</title>
+<style>
+  :root{--bg:#121316;--card:#1a1c20;--line:#2b2f38;--fg:#eef1f6;--mut:#9aa3b2;--acc:#e85d35;--ok:#34c759}
+  @media (prefers-color-scheme:light){:root{--bg:#f6f7f9;--card:#fff;--line:#e4e7ee;--fg:#171a20;--mut:#646e7d;--acc:#c94925;--ok:#15803d}}
+  *{box-sizing:border-box}
+  body{margin:0;padding:24px 16px;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg)}
+  .wrap{max-width:760px;margin:0 auto}
+  h1{margin:0 0 6px;font-size:22px}
+  .sub{color:var(--mut);margin:0 0 20px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin-bottom:14px}
+  .grid{display:grid;grid-template-columns:1fr 160px;gap:10px}
+  @media(max-width:560px){.grid{grid-template-columns:1fr}}
+  label{display:block;font-size:12px;color:var(--mut);margin-bottom:6px;font-weight:600}
+  input{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:14px ui-monospace,Consolas,monospace}
+  input:focus{outline:none;border-color:var(--acc)}
+  .blk{margin-top:12px}
+  .blk-h{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}
+  .blk-t{font-weight:600;font-size:13px}
+  pre{margin:0;padding:11px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--line);overflow:auto;font:12.5px/1.45 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+  button{border:1px solid var(--line);background:transparent;color:var(--fg);padding:6px 11px;border-radius:8px;font:12.5px inherit;font-weight:600;cursor:pointer}
+  button:hover{border-color:var(--acc);color:var(--acc)}
+  button.ok{border-color:var(--ok);color:var(--ok)}
+  .cta{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+  .cta a{display:inline-flex;align-items:center;padding:9px 14px;border-radius:10px;text-decoration:none;font-weight:600;font-size:13px;border:1px solid var(--line);color:var(--fg)}
+  .cta a.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+  .hint{font-size:12px;color:var(--mut);margin-top:8px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>SyncVPN Router — Генератор команд для мастера</h1>
+  <p class="sub">Введите слаг вашей кампании из партнёрского кабинета — получите готовые команды установки и памятку для покупателя.</p>
+
+  <div class="card">
+    <div class="grid">
+      <div>
+        <label for="slug">Слаг партнёрской кампании (например: master_ivan)</label>
+        <input id="slug" value="master_ivan" autocomplete="off" spellcheck="false">
+      </div>
+      <div>
+        <label for="ip">IP роутера в LAN</label>
+        <input id="ip" value="192.168.1.1" autocomplete="off" spellcheck="false">
+      </div>
+    </div>
+    <div class="hint" id="urlPreview"></div>
+    <div class="cta">
+      <a class="pri" href="https://t.me/SyncVPN_robot?startapp=go_partner" target="_blank" rel="noopener">Открыть партнёрский кабинет (Telegram)</a>
+      <a href="https://syncvpn.net/cabinet/partner" target="_blank" rel="noopener">Партнёрский кабинет (браузер)</a>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="blk" style="margin-top:0">
+      <div class="blk-h"><span class="blk-t">OpenWrt (Xiaomi AX3000T, Cudy WR3000, TP-Link, GL.iNet)</span><button data-copy="openwrt">Копировать</button></div>
+      <pre id="openwrt"></pre>
+    </div>
+    <div class="blk">
+      <div class="blk-h"><span class="blk-t">Keenetic / Netcraze, Asuswrt-Merlin, Padavan (Entware)</span><button data-copy="entware">Копировать</button></div>
+      <pre id="entware"></pre>
+    </div>
+    <div class="blk">
+      <div class="blk-h"><span class="blk-t">MikroTik RouterOS 7+ (генерация .rsc)</span><button data-copy="mikrotik">Копировать</button></div>
+      <pre id="mikrotik"></pre>
+    </div>
+    <div class="blk">
+      <div class="blk-h"><span class="blk-t">Проверка перед сдачей клиенту</span><button data-copy="doctor">Копировать</button></div>
+      <pre id="doctor">syncvpn doctor</pre>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="blk" style="margin-top:0">
+      <div class="blk-h"><span class="blk-t">Готовая памятка покупателю (в чат Авито или на печать в коробку)</span><button data-copy="memo">Копировать</button></div>
+      <pre id="memo"></pre>
+    </div>
+  </div>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+function cleanSlug(v) { return (v || "").trim().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64) || "master_ivan"; }
+function cleanIp(v) { return (v || "").trim().replace(/[^0-9.]/g, "") || "192.168.1.1"; }
+function render() {
+  const s = cleanSlug($("slug").value), ip = cleanIp($("ip").value);
+  const link = /^ref_/.test(s) ? `https://t.me/SyncVPN_robot?start=${s}` : `https://syncvpn.net/p/${s}`;
+  $("urlPreview").textContent = "Ссылка в кнопке «Получить бесплатный тест SyncVPN» на роутере клиента: " + link;
+  $("openwrt").textContent = `wget -qO /tmp/syncvpn.sh https://syncvpn.net/dl/router/syncvpn.sh && sh /tmp/syncvpn.sh install --no-key --ref ${s}`;
+  $("entware").textContent = `opkg update; opkg install curl && curl -fsSLo /tmp/syncvpn.sh https://syncvpn.net/dl/router/syncvpn.sh && sh /tmp/syncvpn.sh install --no-key --ref ${s}`;
+  $("mikrotik").textContent = `python3 mikrotik/generate-rsc.py --lan-ip ${ip} --dns-proxy --ref ${s} -o setup.rsc`;
+  $("memo").textContent =
+`Ваш роутер готов к работе с YouTube, Instagram, ChatGPT и другими сервисами на всех устройствах дома (Smart TV, телефоны, ПК).
+
+Как активировать доступ за 1 минуту:
+1. Подключите кабель интернета в порт WAN и подключитесь к Wi-Fi роутера.
+2. Откройте в браузере панель управления:
+   • OpenWrt: http://${ip} → меню «Службы» → «SyncVPN»
+   • Keenetic / ASUS / MikroTik: http://${ip}:8710
+3. Нажмите кнопку «Получить бесплатный тест SyncVPN» (3 дня бесплатно без привязки карты)
+   или откройте ссылку: ${link}
+4. Скопируйте выданную ссылку подписки, вставьте в поле в панели роутера и нажмите «Подключить».
+
+Российские банки, Госуслуги и маркетплейсы автоматически работают напрямую без замедления.`;
+}
+$("slug").addEventListener("input", render);
+$("ip").addEventListener("input", render);
+document.querySelectorAll("button[data-copy]").forEach((b) => {
+  b.addEventListener("click", () => {
+    const txt = $(b.dataset.copy).textContent;
+    navigator.clipboard.writeText(txt).then(() => {
+      const old = b.textContent; b.textContent = "Скопировано"; b.classList.add("ok");
+      setTimeout(() => { b.textContent = old; b.classList.remove("ok"); }, 1400);
+    });
+  });
+});
+render();
+</script>
+</body>
+</html>

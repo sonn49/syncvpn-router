@@ -1,0 +1,11 @@
+{
+	"luci-app-syncvpn": {
+		"description": "SyncVPN: состояние, свои сайты, режим, устройства мимо VPN",
+		"write": {
+			"file": {
+				"/usr/bin/syncvpn": [ "exec" ],
+				"/tmp/syncvpn/ui-save*.txt": [ "write" ]
+			}
+		}
+	}
+}

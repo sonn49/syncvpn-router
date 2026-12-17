@@ -1,0 +1,25 @@
+name: Сообщить о проблеме
+description: Баг на роутере или проблема с установкой/подключением
+labels: ["bug"]
+body:
+  - type: input
+    id: router
+    attributes:
+      label: Модель роутера и прошивка
+      placeholder: "Например: Xiaomi AX3000T, OpenWrt 24.10.0 / Keenetic Giga KN-1011, OS 5.2"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Вывод команды syncvpn doctor
+      description: Выполните на роутере `syncvpn doctor` (или скопируйте из Настройки → Диагностика)
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Что происходит и как воспроизвести
+    validations:
+      required: true

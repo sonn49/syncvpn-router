@@ -1,0 +1,16 @@
+# SyncVPN RouterOS 7 Uninstall
+/container/stop [find comment="syncvpn"]
+:delay 3s
+/container/remove [find comment="syncvpn"]
+/container/envs remove [find name="syncvpn-env"]
+/container/envs remove [find list="syncvpn-env"]
+/ip/firewall/filter remove [find comment="syncvpn-dot"]
+/ip/firewall/mangle remove [find comment="syncvpn"]
+/ip/firewall/nat remove [find comment="syncvpn"]
+/ip/firewall/address-list remove [find comment="syncvpn"]
+/ip/route remove [find comment="syncvpn"]
+/routing/table remove [find name="syncvpn"]
+/interface/bridge/port remove [find comment="syncvpn"]
+/interface/veth remove [find name="veth-syncvpn"]
+/ip/address remove [find comment="syncvpn"]
+/interface/bridge remove [find name="syncvpn-br"]
