@@ -127,6 +127,12 @@ test('public router files contain no private keys or tokens', () => {
     walk(ROUTER_DIR);
 });
 
+test('router jq scripts never use Oniguruma regex functions (OpenWrt jq has no regex)', () => {
+    const sh = fs.readFileSync(path.join(ROUTER_DIR, 'syncvpn.sh'), 'utf8');
+    // Match jq pipe calls to test/match/sub/gsub/capture/scan (OpenWrt jq is built --without-oniguruma)
+    assert.equal(/\|\s*(test|match|sub|gsub|capture|scan)\s*\(/.test(sh), false, 'found Oniguruma jq regex function');
+});
+
 test('MikroTik .rsc generator keeps FastTrack unchanged, LAN-only UI NAT, MSS clamp, ROS 7.20+, and rejects injection', () => {
     const setup = execFileSync(PY, [
         path.join(ROUTER_DIR, 'mikrotik/generate-rsc.py'),

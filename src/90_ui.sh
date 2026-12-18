@@ -77,6 +77,7 @@ cmd_ui_state() {
         f=${n#*:}; [ -r "$f" ] || f=/dev/null
         set -- "$@" --rawfile "${n%%:*}" "$f"
     done
+    local rc=0
     jq -n -c "$@" \
         --arg version "$SV_VERSION" --arg platform "$PLATFORM" --arg keenetic_mode "$KEENETIC_MODE" \
         --arg fw_backend "$FW_BACKEND" --arg fw_mode "$(fw_mode)" --arg lan_if "$(lan_ifaces)" \
@@ -116,11 +117,12 @@ cmd_ui_state() {
           sys: ($sys | json(null)),
           pick: ($pick | split("\n") | .[0] // "" | chomp), pick_missing: ($pick_missing | chomp), pick_down: ($pick_down | num),
           fallback: $fallback, journal: $journal, hy2_compat: $compat, health: ($health | chomp),
-          key: (if $u == "" then "" elif ($u | test("^[A-Za-z0-9+.-]+://")) then ($u | split(":")[0]) + "://…" else "…" end),
+          key: (if $u == "" then "" elif ($u | contains("://")) then ($u | split("://")[0]) + "://…" else "…" end),
           auto_now: $auto_now,
           job: {id: ($job_id | num), cmd: ($job | chomp), running: $job_running, rc: ($job_rc | num),
-                log: ($job_log | chomp | split("\n") | .[-25:] | map(ltrimstr("SyncVPN: ")) | join("\n"))}}'
+                log: ($job_log | chomp | split("\n") | .[-25:] | map(ltrimstr("SyncVPN: ")) | join("\n"))}}' || rc=$?
     rm -f "$RUN/vars.$$"
+    return $rc
 }
 
 cmd_ui_log() {
