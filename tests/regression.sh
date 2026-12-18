@@ -152,6 +152,18 @@ grep -q 'ether saddr != @onlymac return' proposed
 touch route_error; no fw_up; no fw_ready; rm route_error
 touch nft_error; no fw_up; rm nft_error
 echo "ok firewall and DNS"
+(
+    XCONF=$tmp/active-test; mkdir "$XCONF"
+    echo '{"inbounds":[{"tag":"tproxy-in","streamSettings":{"sockopt":{"tproxy":"redirect"}}}]}' > "$XCONF/config.json"
+    touch "$CONF/pending"
+    [ "$(fw_mode)" = auto ]
+    rm -f "$CONF/pending"
+    [ "$(fw_mode)" = redirect ]
+    [ "$(fw_mode build)" = tproxy ]
+    [ "$(fw_mode)" = redirect ]
+)
+rm -f "$RUN/fw_live"
+echo "ok active firewall mode during upgrades"
 
 # R-C1: строгая проверка HTTP_HOST (DNS rebinding)
 for h in '192.168.1.1:8710' '192.168.1.1' 'localhost:8710' 'my.keenetic.net' 'home-1.keenetic.pro:8710' 'r.netcraze.link' '[::1]:8710' '[fe80::1]:8710'; do

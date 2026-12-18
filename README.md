@@ -205,6 +205,8 @@ python3 build.py --ui /tmp/ui           # локально собрать HTML/L
 node --test tests/devices.test.js       # тесты UI, валидаторов, MikroTik и POSIX-гвардов
 sh tests/regression.sh                  # регрессия логики роутера (Linux/BusyBox + jq)
 XRAY_BIN=/path/to/xray sh tests/xray-config.sh  # проверка конфигов без сетевого доступа
+# На отдельном тестовом Linux с nftables, iptables, iproute2 и unshare
+sudo sh tests/firewall.sh               # выделяет временное сетевое пространство имён
 ```
 
 ---

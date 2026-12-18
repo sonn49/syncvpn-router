@@ -1,6 +1,6 @@
 #!/bin/sh
 
-SV_VERSION=3.0.1
+SV_VERSION=3.0.2
 FW_BACKEND=nft
 KEENETIC_MODE=""
 INIT_SYS=""
@@ -490,7 +490,7 @@ detect_arch() {
 
 lan_ifaces() {
     local saved d
-    saved=$(tr '\n,' '  ' < "$CONF/lan_if" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/[[:space:]]\+/ /g')
+    saved=$(tr '\n,' '  ' 2>/dev/null < "$CONF/lan_if" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/[[:space:]]\+/ /g')
     if [ -n "$saved" ]; then echo "$saved"; return 0; fi
     case "$PLATFORM" in
         openwrt) echo br-lan ;;
@@ -962,7 +962,7 @@ table inet syncvpn_probe {
         type nat hook prerouting priority dstnat; policy accept;
         meta nfproto ipv4 udp dport 53 redirect to :12753
     }
-    chain fwd {
+    chain sv_forward {
         type filter hook forward priority filter; policy accept;
         meta nfproto ipv6 reject with icmpv6 type admin-prohibited
     }
@@ -1005,7 +1005,7 @@ nft_has_reject() {
 add table inet syncvpn_probe
 delete table inet syncvpn_probe
 table inet syncvpn_probe {
-    chain fwd { type filter hook forward priority filter; policy accept; meta nfproto ipv6 reject with icmpv6 type admin-prohibited; }
+    chain sv_forward { type filter hook forward priority filter; policy accept; meta nfproto ipv6 reject with icmpv6 type admin-prohibited; }
 }
 delete table inet syncvpn_probe
 EOF
@@ -1044,14 +1044,21 @@ fw_mode() {
     [ "$PLATFORM" = mikrotik ] && { echo tun; return 0; }
     m=$(fw_mode_set)
     [ "$m" != auto ] && { echo "$m"; return 0; }
-    if [ -s "$RUN/fw_mode" ]; then cat "$RUN/fw_mode"; return 0; fi
-    if ip_ok && tproxy_ok; then
-        echo tproxy > "$RUN/fw_mode"
-        echo tproxy
-    else
-        echo redirect > "$RUN/fw_mode"
-        echo redirect
+    if [ "$1" != build ] && [ -f "$CONF/pending" ]; then echo auto; return 0; fi
+    # При загрузке и откате порты должны совпадать с активным конфигом.
+    # Новые возможности ядра применяем при следующей сборке этого конфига.
+    if [ "$1" != build ] && [ -s "$XCONF/config.json" ]; then
+        if [ -s "$RUN/fw_live" ] && [ ! "$XCONF/config.json" -nt "$RUN/fw_live" ]; then
+            cat "$RUN/fw_live"; return 0
+        fi
+        m=$(jq -r '.inbounds[]? | select(.tag=="tproxy-in") | .streamSettings.sockopt.tproxy // empty' "$XCONF/config.json" 2>/dev/null | head -n1)
+        case "$m" in
+            tproxy|redirect)
+                echo "$m" > "$RUN/fw_live.$$" && mv -f "$RUN/fw_live.$$" "$RUN/fw_live"
+                echo "$m"; return 0 ;;
+        esac
     fi
+    if ip_ok && tproxy_ok; then echo tproxy; else echo redirect; fi
 }
 
 flow_offload_on() {
@@ -2258,7 +2265,7 @@ JQ
 apply_user_rules() {
     local mode file servers loops pick blk fwm
     mode=$(cat "$CONF/mode" 2>/dev/null || echo all)
-    fwm=$(fw_mode)
+    fwm=$(fw_mode build)
     {
         for file in direct proxy block; do
             list_to_json "$CONF/$file.list" domain && list_to_json "$CONF/$file.list" ip || return 1
@@ -2528,6 +2535,7 @@ pool_due() {
 
 restore_config() {
     local f
+    rm -f "$RUN/fw_live"
     for f in $REPLACED; do
         if [ -f "$CONF/rollback/$f" ]; then mv -f "$CONF/rollback/$f" "$XCONF/$f" || return 1
         else rm -f "$XCONF/$f" || return 1; fi
@@ -2561,6 +2569,7 @@ apply_files() {
     done
     for f in $diff; do
         mv -f "$CONF/stage/$f" "$XCONF/$f" || { restore_config; return 1; }
+        rm -f "$RUN/fw_live"
         REPLACED="$REPLACED $f"
     done
     return 0
@@ -3450,7 +3459,7 @@ cmd_doctor() {
     if ! is_xkeen_mode; then
         fwm=$(fw_mode)
         if [ -f "$CONF/pending" ] || [ -f "$CONF/off" ]; then
-            doc_item OK "Перехват трафика" "готов ($FW_BACKEND/$fwm, LAN: $(lan_ifaces))" ""
+            doc_item WARN "Перехват трафика" "выключен ($FW_BACKEND/$fwm, LAN: $(lan_ifaces))" ""
         elif proxy_listening && fw_ready; then
             if [ "$fwm" = redirect ]; then
                 doc_item WARN "Перехват трафика" "активен в режиме REDIRECT (TCP + DNS, без TPROXY UDP)" "для полного UDP нужен модуль TPROXY в ядре прошивки"
@@ -3470,14 +3479,13 @@ cmd_doctor() {
     fi
 
     if [ "$PLATFORM" = merlin ]; then
-        cru l 2>/dev/null | grep -q syncvpn_upd && cron_ok=1
+        cru l 2>/dev/null | grep -q syncvpn_upd && cru l 2>/dev/null | grep -q syncvpn_wd && cron_ok=1
     elif [ "$PLATFORM" = linux ]; then
         grep -q 'syncvpn watchdog' "$CRONTAB" 2>/dev/null && grep -q 'syncvpn update' "$CRONTAB" 2>/dev/null &&
             { pidof cron >/dev/null 2>&1 || pidof crond >/dev/null 2>&1; } && cron_ok=1
-    elif [ "$PLATFORM" = openwrt ] || [ "$PLATFORM" = mikrotik ]; then
-        grep -q 'syncvpn update' "$CRONTAB" 2>/dev/null && cron_ok=1
     else
-        pidof crond >/dev/null 2>&1 && grep -q 'syncvpn update' "$CRONTAB" 2>/dev/null && cron_ok=1
+        pidof crond >/dev/null 2>&1 && grep -q 'syncvpn update' "$CRONTAB" 2>/dev/null &&
+            grep -q 'syncvpn watchdog' "$CRONTAB" 2>/dev/null && cron_ok=1
     fi
     if [ "$cron_ok" = 1 ]; then
         doc_item OK "Автообновление и сторож" "активны по расписанию" ""
@@ -3503,7 +3511,11 @@ cmd_doctor() {
         if [ -n "$ip_out" ]; then
             doc_item OK "Выход через VPN" "работает ($ip_out)" ""
         else
-            doc_item FAIL "Выход через VPN" "туннель не отвечает" "выполните: syncvpn update && syncvpn restart"
+            if probe "$SOCKS_PORT" 3; then
+                doc_item WARN "Выход через VPN" "есть ответ, не удалось определить внешний IP" "повторите syncvpn check"
+            else
+                doc_item FAIL "Выход через VPN" "туннель не отвечает" "выполните: syncvpn update && syncvpn restart"
+            fi
         fi
     fi
 

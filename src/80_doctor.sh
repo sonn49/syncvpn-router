@@ -48,7 +48,7 @@ cmd_doctor() {
     if ! is_xkeen_mode; then
         fwm=$(fw_mode)
         if [ -f "$CONF/pending" ] || [ -f "$CONF/off" ]; then
-            doc_item OK "Перехват трафика" "готов ($FW_BACKEND/$fwm, LAN: $(lan_ifaces))" ""
+            doc_item WARN "Перехват трафика" "выключен ($FW_BACKEND/$fwm, LAN: $(lan_ifaces))" ""
         elif proxy_listening && fw_ready; then
             if [ "$fwm" = redirect ]; then
                 doc_item WARN "Перехват трафика" "активен в режиме REDIRECT (TCP + DNS, без TPROXY UDP)" "для полного UDP нужен модуль TPROXY в ядре прошивки"
@@ -68,14 +68,13 @@ cmd_doctor() {
     fi
 
     if [ "$PLATFORM" = merlin ]; then
-        cru l 2>/dev/null | grep -q syncvpn_upd && cron_ok=1
+        cru l 2>/dev/null | grep -q syncvpn_upd && cru l 2>/dev/null | grep -q syncvpn_wd && cron_ok=1
     elif [ "$PLATFORM" = linux ]; then
         grep -q 'syncvpn watchdog' "$CRONTAB" 2>/dev/null && grep -q 'syncvpn update' "$CRONTAB" 2>/dev/null &&
             { pidof cron >/dev/null 2>&1 || pidof crond >/dev/null 2>&1; } && cron_ok=1
-    elif [ "$PLATFORM" = openwrt ] || [ "$PLATFORM" = mikrotik ]; then
-        grep -q 'syncvpn update' "$CRONTAB" 2>/dev/null && cron_ok=1
     else
-        pidof crond >/dev/null 2>&1 && grep -q 'syncvpn update' "$CRONTAB" 2>/dev/null && cron_ok=1
+        pidof crond >/dev/null 2>&1 && grep -q 'syncvpn update' "$CRONTAB" 2>/dev/null &&
+            grep -q 'syncvpn watchdog' "$CRONTAB" 2>/dev/null && cron_ok=1
     fi
     if [ "$cron_ok" = 1 ]; then
         doc_item OK "Автообновление и сторож" "активны по расписанию" ""
@@ -101,7 +100,11 @@ cmd_doctor() {
         if [ -n "$ip_out" ]; then
             doc_item OK "Выход через VPN" "работает ($ip_out)" ""
         else
-            doc_item FAIL "Выход через VPN" "туннель не отвечает" "выполните: syncvpn update && syncvpn restart"
+            if probe "$SOCKS_PORT" 3; then
+                doc_item WARN "Выход через VPN" "есть ответ, не удалось определить внешний IP" "повторите syncvpn check"
+            else
+                doc_item FAIL "Выход через VPN" "туннель не отвечает" "выполните: syncvpn update && syncvpn restart"
+            fi
         fi
     fi
 

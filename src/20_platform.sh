@@ -167,7 +167,7 @@ detect_arch() {
 
 lan_ifaces() {
     local saved d
-    saved=$(tr '\n,' '  ' < "$CONF/lan_if" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/[[:space:]]\+/ /g')
+    saved=$(tr '\n,' '  ' 2>/dev/null < "$CONF/lan_if" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/[[:space:]]\+/ /g')
     if [ -n "$saved" ]; then echo "$saved"; return 0; fi
     case "$PLATFORM" in
         openwrt) echo br-lan ;;

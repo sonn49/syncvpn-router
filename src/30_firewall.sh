@@ -22,7 +22,7 @@ table inet syncvpn_probe {
         type nat hook prerouting priority dstnat; policy accept;
         meta nfproto ipv4 udp dport 53 redirect to :12753
     }
-    chain fwd {
+    chain sv_forward {
         type filter hook forward priority filter; policy accept;
         meta nfproto ipv6 reject with icmpv6 type admin-prohibited
     }
@@ -65,7 +65,7 @@ nft_has_reject() {
 add table inet syncvpn_probe
 delete table inet syncvpn_probe
 table inet syncvpn_probe {
-    chain fwd { type filter hook forward priority filter; policy accept; meta nfproto ipv6 reject with icmpv6 type admin-prohibited; }
+    chain sv_forward { type filter hook forward priority filter; policy accept; meta nfproto ipv6 reject with icmpv6 type admin-prohibited; }
 }
 delete table inet syncvpn_probe
 EOF
@@ -104,14 +104,21 @@ fw_mode() {
     [ "$PLATFORM" = mikrotik ] && { echo tun; return 0; }
     m=$(fw_mode_set)
     [ "$m" != auto ] && { echo "$m"; return 0; }
-    if [ -s "$RUN/fw_mode" ]; then cat "$RUN/fw_mode"; return 0; fi
-    if ip_ok && tproxy_ok; then
-        echo tproxy > "$RUN/fw_mode"
-        echo tproxy
-    else
-        echo redirect > "$RUN/fw_mode"
-        echo redirect
+    if [ "$1" != build ] && [ -f "$CONF/pending" ]; then echo auto; return 0; fi
+    # При загрузке и откате порты должны совпадать с активным конфигом.
+    # Новые возможности ядра применяем при следующей сборке этого конфига.
+    if [ "$1" != build ] && [ -s "$XCONF/config.json" ]; then
+        if [ -s "$RUN/fw_live" ] && [ ! "$XCONF/config.json" -nt "$RUN/fw_live" ]; then
+            cat "$RUN/fw_live"; return 0
+        fi
+        m=$(jq -r '.inbounds[]? | select(.tag=="tproxy-in") | .streamSettings.sockopt.tproxy // empty' "$XCONF/config.json" 2>/dev/null | head -n1)
+        case "$m" in
+            tproxy|redirect)
+                echo "$m" > "$RUN/fw_live.$$" && mv -f "$RUN/fw_live.$$" "$RUN/fw_live"
+                echo "$m"; return 0 ;;
+        esac
     fi
+    if ip_ok && tproxy_ok; then echo tproxy; else echo redirect; fi
 }
 
 flow_offload_on() {

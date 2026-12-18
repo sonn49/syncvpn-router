@@ -19,7 +19,7 @@ jobs:
         with:
           node-version: 22
       - name: Install jq
-        run: sudo apt-get update && sudo apt-get install -y jq
+        run: sudo apt-get update && sudo apt-get install -y jq iproute2 iptables nftables
       - name: Check syncvpn.sh build & syntax
         run: |
           python3 build.py --check
@@ -29,6 +29,8 @@ jobs:
         run: node --test tests/devices.test.js
       - name: Run router regression suite
         run: sh tests/regression.sh
+      - name: Exercise real rules inside a private network namespace
+        run: sudo sh tests/firewall.sh
       - name: Validate generated configs with the release core
         run: |
           version=$(sed -n 's/^XRAY_VERSION=//p' src/00_config.sh)

@@ -157,7 +157,7 @@ JQ
 apply_user_rules() {
     local mode file servers loops pick blk fwm
     mode=$(cat "$CONF/mode" 2>/dev/null || echo all)
-    fwm=$(fw_mode)
+    fwm=$(fw_mode build)
     {
         for file in direct proxy block; do
             list_to_json "$CONF/$file.list" domain && list_to_json "$CONF/$file.list" ip || return 1
@@ -427,6 +427,7 @@ pool_due() {
 
 restore_config() {
     local f
+    rm -f "$RUN/fw_live"
     for f in $REPLACED; do
         if [ -f "$CONF/rollback/$f" ]; then mv -f "$CONF/rollback/$f" "$XCONF/$f" || return 1
         else rm -f "$XCONF/$f" || return 1; fi
@@ -460,6 +461,7 @@ apply_files() {
     done
     for f in $diff; do
         mv -f "$CONF/stage/$f" "$XCONF/$f" || { restore_config; return 1; }
+        rm -f "$RUN/fw_live"
         REPLACED="$REPLACED $f"
     done
     return 0
