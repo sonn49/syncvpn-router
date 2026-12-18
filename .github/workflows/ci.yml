@@ -1,6 +1,10 @@
 name: CI
 
+permissions:
+  contents: read
+
 on:
+  workflow_dispatch:
   push:
     branches: [main]
   pull_request:
@@ -25,3 +29,64 @@ jobs:
         run: node --test tests/devices.test.js
       - name: Run router regression suite
         run: sh tests/regression.sh
+      - name: Validate generated configs with the release core
+        run: |
+          version=$(sed -n 's/^XRAY_VERSION=//p' src/00_config.sh)
+          curl -fsSL --retry 3 "https://github.com/XTLS/Xray-core/releases/download/v$version/Xray-linux-64.zip" -o Xray-linux-64.zip
+          awk '$2=="Xray-linux-64.zip"' mikrotik/checksums.txt | sha256sum -c -
+          unzip -p Xray-linux-64.zip xray > "$RUNNER_TEMP/xray"
+          chmod +x "$RUNNER_TEMP/xray"
+          XRAY_BIN="$RUNNER_TEMP/xray" sh tests/xray-config.sh
+
+  container:
+    needs: test
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, platform: linux/amd64 }
+          - { arch: arm64, platform: linux/arm64 }
+          - { arch: armv7, platform: linux/arm/v7 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build and verify container
+        env:
+          ARCH: ${{ matrix.arch }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          docker buildx build --platform "$PLATFORM" -f mikrotik/Dockerfile --output "type=docker,dest=syncvpn-$ARCH.tar" -t syncvpn-router:"$ARCH" .
+          docker load -i "syncvpn-$ARCH.tar"
+          docker run --rm --network none --platform "$PLATFORM" --entrypoint /bin/sh syncvpn-router:"$ARCH" -ec 'sh -n /entrypoint.sh && syncvpn version && xray version && test -x /usr/local/bin/hev-socks5-tunnel'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: syncvpn-${{ matrix.arch }}
+          path: syncvpn-*.tar
+          if-no-files-found: error
+
+  publish:
+    needs: container
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: syncvpn-*
+          merge-multiple: true
+          path: images
+      - name: Publish RouterOS archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^SV_VERSION=//p' src/00_config.sh)
+          cd images
+          sha256sum syncvpn-{amd64,arm64,armv7}.tar > SHA256SUMS
+          gh release create "v$version" --target "$GITHUB_SHA" --title "SyncVPN Router $version" --notes "Образы для MikroTik в статусе предварительного выпуска. Сверьте SHA256SUMS, выберите архив для своей архитектуры и следуйте docs/mikrotik.md." --prerelease SHA256SUMS syncvpn-*.tar ../mikrotik/{setup,uninstall}-mikrotik.rsc

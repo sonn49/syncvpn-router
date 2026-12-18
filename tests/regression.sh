@@ -95,6 +95,34 @@ cmp active "$XCONF/config.json"
 [ "$(wc -l < trace)" -eq 1 ]
 echo "ok rejected subscription and rule failure"
 
+# A syntactically valid candidate that cannot connect must not replace the old key.
+failed_key() (
+    trap 'unlock' EXIT
+    probe() { return 1; }
+    sed 's/proxy-1/proxy-2/g' good > bundle
+    cmd_key https://test.invalid/replacement
+)
+no failed_key
+cmp old "$CONF/server/config.json"
+cmp active "$XCONF/config.json"
+[ "$(cat "$CONF/sub_url")" = https://test.invalid/test ]
+pending_key() (
+    trap 'unlock' EXIT
+    CONF=$tmp/fresh XCONF=$tmp/fresh/xray
+    PLATFORM=merlin
+    mkdir -p "$XCONF"; touch "$CONF/pending"
+    disable_conflicts() { :; }
+    restore_conflicts() { echo restored > "$CONF/restored"; }
+    kill_xray() { :; }
+    fw_down() { :; }
+    probe() { return 1; }
+    cmd_key https://test.invalid/first
+)
+no pending_key
+[ -f fresh/pending ] && [ -f fresh/restored ] && [ ! -e fresh/sub_url ] && [ ! -e fresh/xray/config.json ] || fail_test pending
+cp good bundle
+echo "ok key rollback, including first activation"
+
 printf 'One\na.example\n' > "$CONF/pick"
 echo '[{"name":"One","host":"b.example","tag":"srv-1"},{"name":"Two","host":"a.example","tag":"srv-2"}]' > "$CONF/live.servers"
 [ "$(pick_tag "$CONF/live.servers")" = srv-2 ]
@@ -197,12 +225,12 @@ vm_b64=$(printf '%s' '{"add":"5.6.7.8","port":443,"id":"22222222-2222-2222-2222-
 cat > "$tmp/usub.txt" <<URIS
 vless://11111111-1111-1111-1111-111111111111@de1.example.com:443?security=reality&fp=chrome&pbk=PUBKEY&sid=abcd&sni=example.com&flow=xtls-rprx-vision#Germany%201
 hy2://sec+ret@fi1.example.com:443?sni=fi1.example.com&obfs=salamander&obfs-password=obfspw#Finland+HY2
-trojan://tr+pass@nl1.example.com:443?sni=nl1.example.com&insecure=true#Netherlands
+trojan://tr+pass@nl1.example.com:443?sni=nl1.example.com#Netherlands
 ss://YWVzLTI1Ni1nY206c3NwYXNz@1.2.3.4:8388#Shadowsocks
 vmess://$vm_b64
 URIS
 parse_universal_uris "$tmp/usub.txt" "$tmp/uout"
-jq -e '(.outbounds | length) == 7 and .outbounds[0].protocol == "vless" and .outbounds[1].protocol == "hysteria" and .outbounds[1].streamSettings.hysteriaSettings.auth == "sec+ret" and .outbounds[1].streamSettings.finalmask.udp[0].type == "salamander" and .outbounds[2].protocol == "trojan" and .outbounds[2].streamSettings.tlsSettings.allowInsecure == true and .outbounds[3].protocol == "shadowsocks" and .outbounds[4].protocol == "vmess" and .outbounds[4].streamSettings.wsSettings.path == "/" and .routing.balancers[0].tag == "auto"' "$tmp/uout/config.json" >/dev/null
+jq -e '(.outbounds | length) == 7 and .outbounds[0].protocol == "vless" and .outbounds[1].protocol == "hysteria" and .outbounds[1].streamSettings.hysteriaSettings.auth == "sec+ret" and .outbounds[1].streamSettings.finalmask.udp[0].type == "salamander" and .outbounds[2].protocol == "trojan" and .outbounds[2].streamSettings.tlsSettings.serverName == "nl1.example.com" and .outbounds[3].protocol == "shadowsocks" and .outbounds[4].protocol == "vmess" and .outbounds[4].streamSettings.wsSettings.path == "/" and .routing.balancers[0].tag == "auto"' "$tmp/uout/config.json" >/dev/null
 describe_outbounds "$tmp/uout"
 jq -e 'length == 5 and .[0].name == "Germany 1" and .[1].name == "Finland+HY2" and .[4].name == "VMess"' "$tmp/uout/.servers" >/dev/null
 cp "$tmp/uout/config.json" "$tmp/uout/config.bak"
@@ -219,3 +247,25 @@ user_rules_into "$tmp/uout"
 jq -e 'any(.inbounds[]; .tag == "tproxy-in" and .port == 12702 and .streamSettings.sockopt.tproxy == "redirect" and .settings.allowedNetwork == "tcp")' "$tmp/uout/config.json" >/dev/null
 cmd_doctor --json | jq -e 'type == "array" and length >= 6 and all(.[]; has("status") and has("name") and has("detail"))' >/dev/null
 echo "ok universal parser, lite preservation, redirect mode and doctor"
+
+echo 'trojan://demo@a.example:443?insecure=true' > usub.txt
+no parse_universal_uris usub.txt uout
+legacy=$(printf '%s' 'aes-256-gcm:a/b+=@[2001:db8::2]:8388' | base64 | tr -d '\r\n=')
+cat > usub.txt <<DATA
+hy2://foo/bar+=@[2001:db8::1]:443?sni=a.example#TV
+trojan://demo@b.example:443?type=httpupgrade#TV
+ss://$legacy#TV%20%232
+DATA
+base64 < usub.txt | tr '+/' '-_' | tr -d '=\n' > bundle
+printf '  \r\n' >> bundle
+fetch_bundle
+jq -e '.outbounds[0].streamSettings.hysteriaSettings.auth == "foo/bar+=" and
+    .outbounds[1].streamSettings.network == "httpupgrade" and
+    .outbounds[2].settings.servers[0].password == "a/b+="' "$RUN/new/config.json" >/dev/null
+jq -e 'map(.name) | unique | length == 3' "$RUN/new/.servers" >/dev/null
+PLATFORM=mikrotik DNS_PORT=53
+user_rules_into "$RUN/new"
+jq -e 'any(.inbounds[]; .tag=="tun-in" and .port==10870) and
+       any(.inbounds[]; .tag=="socks-in" and .port==10871) and
+       all(.inbounds[]; .tag!="tproxy-in")' "$RUN/new/config.json" >/dev/null
+echo "ok base64, IPv6, credentials, duplicate names, MikroTik TUN"

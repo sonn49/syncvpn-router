@@ -6,7 +6,12 @@ hook_add() {
         chmod 755 "$file"
     fi
     grep -qF "$HOOK_MARK" "$file" 2>/dev/null && sed -i "/$HOOK_MARK/d" "$file"
-    printf '%s  %s\n' "$line" "$HOOK_MARK" >> "$file"
+    # Не оставляем хук после завершающего exit 0.
+    awk -v hook="$line  $HOOK_MARK" '
+      !done && /^exit([ \t]+0)?[ \t]*$/ { print hook; done=1 }
+      {print}
+      END {if(!done) print hook}' "$file" > "$file.tmp.$$" &&
+        mv -f "$file.tmp.$$" "$file" || return 1
     chmod 755 "$file"
 }
 
@@ -15,15 +20,23 @@ hook_del() {
     return 0
 }
 
+owned_xray_pids() {
+    local p
+    for p in $(pidof xray xray-core 2>/dev/null); do
+        tr '\000' '\n' < "/proc/$p/cmdline" 2>/dev/null | grep -Fxq "$XCONF/config.json" && echo "$p"
+    done
+    return 0
+}
+
 kill_xray() {
     local p i=0
-    for p in $(pidof xray 2>/dev/null); do
+    for p in $(owned_xray_pids); do
         kill "$p" 2>/dev/null || :
     done
-    while xray_up && [ "$i" -lt 5 ]; do
+    while [ "$i" -lt 5 ] && [ -n "$(owned_xray_pids)" ]; do
         sleep 1; i=$((i + 1))
     done
-    for p in $(pidof xray 2>/dev/null); do
+    for p in $(owned_xray_pids); do
         kill -9 "$p" 2>/dev/null || :
     done
 }
@@ -33,10 +46,7 @@ write_hotplug() {
     mkdir -p "$(dirname "$f")"
     cat > "$RUN/hotplug.n" <<EOF
 #!/bin/sh
-[ "\$ACTION" = ifup ] || exit 0
-[ -x "$BIN" ] || exit 0
-[ ! -f "$CONF/off" ] && [ ! -f "$CONF/pending" ] || exit 0
-"$BIN" fw-ifup >/dev/null 2>&1
+if [ "\$ACTION" = ifup ] && [ -x "$BIN" ]; then "$BIN" fw-ifup >/dev/null 2>&1 || :; fi
 EOF
     chmod 755 "$RUN/hotplug.n" && put "$RUN/hotplug.n" "$f"
 
@@ -56,9 +66,7 @@ EOF
         mkdir -p "$(dirname "$HOTPLUG_FW")"
         cat > "$RUN/hotplug-fw.n" <<EOF
 #!/bin/sh
-[ -x "$BIN" ] || exit 0
-[ ! -f "$CONF/off" ] && [ ! -f "$CONF/pending" ] || exit 0
-"$BIN" fw-ifup >/dev/null 2>&1
+if [ -x "$BIN" ]; then "$BIN" fw-ifup >/dev/null 2>&1 || :; fi
 EOF
         chmod 755 "$RUN/hotplug-fw.n" && put "$RUN/hotplug-fw.n" "$HOTPLUG_FW"
     fi
@@ -105,7 +113,7 @@ PIDF=/opt/var/run/syncvpn-xray.pid
 start() {
     [ -f "$CONF/off" ] || [ -f "$CONF/pending" ] && return 0
     [ -s "$XCONF/config.json" ] || return 0
-    [ -f "\$PIDF" ] && kill -0 "\$(cat "\$PIDF" 2>/dev/null)" 2>/dev/null && return 0
+    [ -f "\$PIDF" ] && "$BIN" core-owned "\$(cat "\$PIDF" 2>/dev/null)" && return 0
     ulimit -n 65535 2>/dev/null || :
     env XRAY_LOCATION_ASSET="$ASSET" \$("$BIN" go-env) "\$("$BIN" xray-path)" run -c "$XCONF/config.json" >/dev/null 2>&1 &
     echo \$! > "\$PIDF"
@@ -113,16 +121,8 @@ start() {
 }
 stop() {
     "$BIN" fw-down >/dev/null 2>&1
-    if [ -f "\$PIDF" ]; then
-        kill "\$(cat "\$PIDF" 2>/dev/null)" 2>/dev/null || :
-        rm -f "\$PIDF"
-    fi
-    i=0
-    while [ "\$i" -lt 5 ] && pidof xray >/dev/null 2>&1; do
-        for p in \$(pidof xray 2>/dev/null); do kill "\$p" 2>/dev/null || :; done
-        sleep 1; i=\$((i + 1))
-    done
-    for p in \$(pidof xray 2>/dev/null); do kill -9 "\$p" 2>/dev/null || :; done
+    "$BIN" core-stop
+    rm -f "\$PIDF"
 }
 case "\$1" in
     start) start ;;
@@ -167,7 +167,8 @@ command="\$($BIN xray-path)"
 command_args="run -c $XCONF/config.json"
 command_background=true
 pidfile=/run/syncvpn-xray.pid
-start_pre() { export XRAY_LOCATION_ASSET="$ASSET"; }
+depend() { need net; }
+start_pre() { [ ! -f "$CONF/off" ] && [ ! -f "$CONF/pending" ] || return 1; "$BIN" ensure-core || return 1; export XRAY_LOCATION_ASSET="$ASSET" \$("$BIN" go-env); }
 start_post() { "$BIN" fw-wait-up >/dev/null 2>&1; }
 stop_post() { "$BIN" fw-down >/dev/null 2>&1; }
 EOF
@@ -292,13 +293,30 @@ restart_proxy() {
 restart_checked() {
     if restart_proxy; then
         [ -f "$CONF/off" ] || [ -f "$CONF/pending" ] && return 0
-        if wait_core 60; then
+        if wait_core 60 && { [ -z "$NEW_URL" ] || probe "$SOCKS_PORT" 8 "$PING_URL_DEFAULT"; }; then
             is_xkeen_mode && return 0
-            proxy_listening && { fw_ready || fw_up; } && return 0
+            if proxy_listening; then
+                if [ "$PLATFORM" = mikrotik ]; then
+                    # При первом пуске HEV запускается после завершения install.
+                    return 0
+                fi
+                { fw_ready || fw_up; } && return 0
+            fi
         fi
     fi
-    warn "ядро не запустилось — возвращаю прежний конфиг"
-    if [ -n "$REPLACED" ]; then restore_config && restart_proxy; fi
+    warn "не удалось проверить запуск и соединение — возвращаю прежний конфиг"
+    if [ -n "$REPLACED" ]; then
+        restore_config || return 1
+        if is_xkeen_mode || [ -s "$XCONF/config.json" ]; then restart_proxy
+        else
+            fw_down
+            case "$PLATFORM" in
+                openwrt) /etc/init.d/syncvpn stop >/dev/null 2>&1 ;;
+                linux) [ "$INIT_SYS" != systemd ] || systemctl stop syncvpn >/dev/null 2>&1; kill_xray ;;
+                *) kill_xray ;;
+            esac
+        fi
+    fi
     return 1
 }
 
@@ -319,7 +337,7 @@ cron_install() {
     h=$(hwid | md5sum | cut -c1-4)
     case "$h" in [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) ;; *) h=0000 ;; esac
     m=$(( 0x$h % 60 ))
-    n=$(jq -r '.hours // 1 | floor' "$(subinfo_file)" 2>/dev/null)
+    n=$(jq -r '.hours // 1 | floor' "$(subinfo_file)" 2>/dev/null || :)
     case "$n" in ''|*[!0-9]*) n=1 ;; esac
     [ "$n" -lt 1 ] && n=1; [ "$n" -gt 24 ] && n=24
     if [ "$n" -eq 1 ]; then hh='*'; else hh="*/$n"; fi
@@ -327,16 +345,16 @@ cron_install() {
     if [ "$PLATFORM" = merlin ]; then
         cru d syncvpn_upd >/dev/null 2>&1 || :
         cru d syncvpn_wd >/dev/null 2>&1 || :
-        cru a syncvpn_upd "$m $hh * * * $BIN update >/dev/null 2>&1"
+        cru a syncvpn_upd "$m $hh * * * $BIN update >/dev/null 2>&1" || return 1
         cru a syncvpn_wd "*/5 * * * * $BIN watchdog >/dev/null 2>&1"
-        return 0
+        return $?
     fi
 
-    if [ "$PLATFORM" = linux ]; then
+    if [ "$PLATFORM" = linux ] && [ "$CRONTAB" = /etc/cron.d/syncvpn ]; then
         mkdir -p "$(dirname "$CRONTAB")"
         printf '%s %s * * * root %s update >/dev/null 2>&1\n*/5 * * * * root %s watchdog >/dev/null 2>&1\n' \
             "$m" "$hh" "$BIN" "$BIN" > "$RUN/cron.n" && chmod 644 "$RUN/cron.n" && put "$RUN/cron.n" "$CRONTAB"
-        return 0
+        return $?
     fi
 
     mkdir -p "$(dirname "$CRONTAB")"; touch "$CRONTAB"
@@ -344,17 +362,22 @@ cron_install() {
     cur=$(grep -E 'syncvpn (update|watchdog)([[:space:]]|$)' "$CRONTAB" 2>/dev/null || true)
     if [ "$1" = quiet ] && [ "$cur" = "$want" ]; then
         cron_kick
-        return 0
+        return $?
     fi
     { grep -vE 'syncvpn (update|watchdog)([[:space:]]|$)' "$CRONTAB" 2>/dev/null || true; printf '%s\n' "$want"; } > "$CRONTAB.tmp.$$" \
         && mv -f "$CRONTAB.tmp.$$" "$CRONTAB" || { rm -f "$CRONTAB.tmp.$$"; return 1; }
-    cron_kick restart
+    cron_kick restart || return 1
     [ "$1" = quiet ] && ev "расписание: подписка раз в $n ч, сторож каждые 5 мин"
     return 0
 }
 
 cron_kick() {
     local s c
+    if [ "$PLATFORM" = linux ] && [ "$INIT_SYS" = openrc ] && [ "$CRONTAB" = /etc/crontabs/root ]; then
+        rc-update add crond default >/dev/null 2>&1
+        rc-service crond start >/dev/null 2>&1
+        return
+    fi
     if [ "$PLATFORM" = openwrt ]; then
         [ "$1" = restart ] && { /etc/init.d/cron enable 2>/dev/null; /etc/init.d/cron restart >/dev/null 2>&1; }
         return 0
@@ -384,7 +407,7 @@ cron_remove() {
         cru d syncvpn_wd >/dev/null 2>&1 || :
         return 0
     fi
-    if [ "$PLATFORM" = linux ]; then
+    if [ "$PLATFORM" = linux ] && [ "$CRONTAB" = /etc/cron.d/syncvpn ]; then
         rm -f "$CRONTAB"
         return 0
     fi
@@ -395,7 +418,7 @@ cron_remove() {
 
 ui_url() {
     local a
-    a=$(lan_ip); [ -n "$a" ] || a=192.168.1.1
+    a=$(lan_ip) || return 1
     if [ "$PLATFORM" = openwrt ] && [ -f /www/luci-static/resources/view/syncvpn.js ]; then
         echo "http://$a/cgi-bin/luci/admin/services/syncvpn (LuCI → Службы → SyncVPN)"
     elif [ -f "$UI_DIR/index.html" ]; then
@@ -432,7 +455,8 @@ install_ui() {
         if command -v apt-get >/dev/null 2>&1; then
             pkg_add lighttpd || { warn "не поставился lighttpd — управление командами syncvpn"; return 0; }
         elif command -v apk >/dev/null 2>&1; then
-            pkg_add lighttpd lighttpd-mod_cgi || { warn "не поставился lighttpd — управление командами syncvpn"; return 0; }
+            if [ "$PLATFORM" = openwrt ]; then pkg_add lighttpd lighttpd-mod-cgi
+            else pkg_add lighttpd; fi || { warn "не поставился lighttpd — управление командами syncvpn"; return 0; }
         else
             pkg_add lighttpd lighttpd-mod-cgi || { warn "не поставился lighttpd — управление командами syncvpn"; return 0; }
         fi
@@ -491,6 +515,19 @@ EOF
         return 0
     fi
 
+    if [ "$PLATFORM" = linux ] && [ "$INIT_SYS" = openrc ]; then
+        cat > "$RUN/syncvpn-ui.n" <<EOF
+#!/sbin/openrc-run
+command="$lt"
+command_args="-D -f $CONF/lighttpd.conf"
+command_background=true
+pidfile="/run/syncvpn-ui-openrc.pid"
+depend() { need net; }
+EOF
+        chmod 755 "$RUN/syncvpn-ui.n" && put "$RUN/syncvpn-ui.n" "$ui_init" || return 1
+        rc-update add syncvpn-ui default && rc-service syncvpn-ui restart || warn "проверьте веб-панель (OpenRC)"
+        return 0
+    fi
     if [ "$PLATFORM" = openwrt ]; then
         cat > "$RUN/syncvpn-ui.n" <<EOF
 #!/bin/sh /etc/rc.common
@@ -513,19 +550,25 @@ EOF
     cat > "$RUN/syncvpn-ui.n" <<EOF
 #!/bin/sh
 P="$pidf"
+ui_running() {
+    pid=\$(cat "\$P" 2>/dev/null) || return 1
+    case "\$pid" in ''|*[!0-9]*) return 1 ;; esac
+    tr '\000' '\n' < "/proc/\$pid/cmdline" 2>/dev/null | grep -Fxq "$CONF/lighttpd.conf"
+}
 case "\$1" in
-    start) [ -f "\$P" ] && kill -0 "\$(cat "\$P" 2>/dev/null)" 2>/dev/null && exit 0
+    start) ui_running && exit 0
         i=0; ip=""
         while [ "\$i" -lt 10 ]; do
             ip=\$("$BIN" lan-ip 2>/dev/null)
             [ -n "\$ip" ] && break
             sleep 1; i=\$((i + 1))
         done
-        if [ -n "\$ip" ] && [ -f "$CONF/lighttpd.conf" ]; then
+        [ -n "\$ip" ] || exit 1
+        if [ -f "$CONF/lighttpd.conf" ]; then
             sed "s/^server\.bind = .*/server.bind = \"\$ip\"/" "$CONF/lighttpd.conf" > "$CONF/lighttpd.conf.tmp.\$\$" && mv -f "$CONF/lighttpd.conf.tmp.\$\$" "$CONF/lighttpd.conf"
         fi
         "$lt" -f "$CONF/lighttpd.conf" ;;
-    stop) [ -f "\$P" ] && kill "\$(cat "\$P" 2>/dev/null)" 2>/dev/null; rm -f "\$P" ;;
+    stop) ui_running && kill "\$pid" 2>/dev/null; rm -f "\$P" ;;
     restart) "\$0" stop; sleep 1; "\$0" start ;;
     *) echo "\$0 start|stop|restart" ;;
 esac
@@ -545,6 +588,9 @@ remove_ui() {
         systemctl disable --now syncvpn-ui >/dev/null 2>&1 || :
         rm -f /etc/systemd/system/syncvpn-ui.service
         systemctl daemon-reload >/dev/null 2>&1 || :
+    fi
+    if [ "$PLATFORM" = linux ] && [ "$INIT_SYS" = openrc ]; then
+        rc-update del syncvpn-ui default >/dev/null 2>&1 || :
     fi
     for p in /opt/etc/init.d/S99syncvpn-ui /etc/init.d/syncvpn-ui; do
         [ -x "$p" ] && "$p" stop >/dev/null 2>&1

@@ -64,7 +64,6 @@ uri_lines_to_tsv() {
         query = ""
         qp = index(rest, "?")
         if (qp > 0) { query = substr(rest, qp + 1); rest = substr(rest, 1, qp - 1) }
-        sub(/\/.*$/, "", rest)
         at = 0
         for (k = length(rest); k >= 1; k--) if (substr(rest, k, 1) == "@") { at = k; break }
         if (at == 0) {
@@ -73,6 +72,7 @@ uri_lines_to_tsv() {
         }
         userinfo = urldec(substr(rest, 1, at - 1))
         hpstr = substr(rest, at + 1)
+        sub(/\/.*$/, "", hpstr)
         host = ""; port = ""
         if (substr(hpstr, 1, 1) == "[") {
             rb = index(hpstr, "]")
@@ -85,7 +85,8 @@ uri_lines_to_tsv() {
             host = substr(hpstr, 1, col - 1)
             port = substr(hpstr, col + 1)
         }
-        if (host == "" || port !~ /^[0-9]+$/) next
+        if (host == "" || port !~ /^[0-9]+$/ || port + 0 < 1 || port + 0 > 65535) next
+        port = port + 0
         if (scheme == "hy2") scheme = "hysteria2"
         print scheme "\t" clean(userinfo) "\t" clean(host) "\t" port "\t" clean(query) "\t" clean(frag)
     }' "$1"
@@ -122,6 +123,7 @@ parse_universal_uris() {
                     host=${host%:*}
                     host=${host#\[}; host=${host%\]}
                     case "$port" in ''|*[!0-9]*) continue ;; esac
+                    [ "$port" -ge 1 ] 2>/dev/null && [ "$port" -le 65535 ] || continue
                     scheme=ss ;;
                 *) continue ;;
             esac
@@ -155,6 +157,14 @@ parse_universal_uris() {
     jq -s -c --arg ping "$PING_URL_DEFAULT" --arg geo "$GEO_FILE" \
         --argjson tport "$TPROXY_PORT" --argjson rport "$REDIRECT_PORT" --argjson sport "$SOCKS_PORT" \
         --arg target "$(bundle_target)" '
+        def verify($q):
+            ($q.pcs // $q.pinsha256 // $q.pinnedpeercertsha256 // "") as $pin
+            | ($q.vcn // $q.verifypeercertbyname // "") as $name
+            | if $pin == "" and $name == "" and
+                 (($q.insecure // $q.allowinsecure // "0" | ascii_downcase) as $v | $v == "1" or $v == "true")
+              then error("Xray не поддерживает insecure. Нужен проверяемый сертификат или его SHA-256 (pcs).")
+              else (if $pin != "" then {pinnedPeerCertSha256:$pin} else {} end)
+                 + (if $name != "" then {verifyPeerCertByName:$name} else {} end) end;
         def to_ob($tag):
             if .scheme == "vless" then
                 (.q // {}) as $q
@@ -174,9 +184,8 @@ parse_universal_uris() {
                             publicKey: ($q.pbk // ""), shortId: ($q.sid // ""), spiderX: ($q.spx // "/")
                           }}
                            elif $sec == "tls" then {tlsSettings: ({
-                            serverName: $sni, fingerprint: ($q.fp // "chrome"),
-                            allowInsecure: (($q.insecure // $q.allowinsecure // "0") == "1" or ($q.insecure // "") == "true")
-                          } + (if ($q.alpn // "") != "" then {alpn: ($q.alpn | split(","))} else {} end))}
+                            serverName: $sni, fingerprint: ($q.fp // "chrome")
+                          } + verify($q) + (if ($q.alpn // "") != "" then {alpn: ($q.alpn | split(","))} else {} end))}
                            else {} end)
                         + (if $net == "ws" then {wsSettings: {path: ($q.path // "/"), host: ($q.host // $sni)}}
                            elif $net == "xhttp" or $net == "splithttp" then {xhttpSettings: {path: ($q.path // "/"), host: ($q.host // $sni), mode: ($q.mode // "auto")}}
@@ -195,11 +204,10 @@ parse_universal_uris() {
                         {network: "hysteria",
                          hysteriaSettings: {version: 2, auth: .user},
                          security: "tls",
-                         tlsSettings: {
+                         tlsSettings: ({
                             serverName: $sni,
-                            alpn: ["h3"],
-                            allowInsecure: (($q.insecure // $q.allowinsecure // "0") == "1" or ($q.insecure // "") == "true")
-                         }}
+                             alpn: ["h3"]
+                         } + verify($q))}
                         + (if ($q.obfs // "") == "salamander" and ($q["obfs-password"] // "") != "" then
                             {finalmask: {udp: [{type: "salamander", settings: {password: $q["obfs-password"]}}]}}
                            else {} end)
@@ -215,11 +223,12 @@ parse_universal_uris() {
                     settings: {servers: [{address: .host, port: .port, password: .user}]},
                     streamSettings: (
                         {network: (if $net == "tcp" then "raw" else $net end), security: $sec}
-                        + (if $sec == "tls" then {tlsSettings: {
-                            serverName: $sni, fingerprint: ($q.fp // "chrome"),
-                            allowInsecure: (($q.insecure // $q.allowinsecure // "0") == "1" or ($q.insecure // "") == "true")
-                          }} else {} end)
+                        + (if $sec == "tls" then {tlsSettings: ({
+                            serverName: $sni, fingerprint: ($q.fp // "chrome")
+                          } + verify($q))} else {} end)
                         + (if $net == "ws" then {wsSettings: {path: ($q.path // "/"), host: ($q.host // $sni)}}
+                           elif $net == "xhttp" or $net == "splithttp" then {xhttpSettings: {path: ($q.path // "/"), host: ($q.host // $sni), mode: ($q.mode // "auto")}}
+                           elif $net == "httpupgrade" then {httpupgradeSettings: {path: ($q.path // "/"), host: ($q.host // $sni)}}
                            elif $net == "grpc" then {grpcSettings: {serviceName: ($q.servicename // "")}}
                            else {} end)
                     )
@@ -236,16 +245,17 @@ parse_universal_uris() {
                     + (if .net == "ws" then {wsSettings: {
                         path: (if (.path // "") != "" then .path else "/" end),
                         host: (if (.host_hdr // "") != "" then .host_hdr else .host end)
-                      }} else {} end)
+                      }} elif .net == "grpc" then {grpcSettings: {serviceName: .path}} else {} end)
                  )}
             else empty end;
         .[:60] as $items
         | (reduce range(0; ($items | length)) as $i ({out: [], seen: {}};
             ($items[$i]) as $it
             | (if ($it.name // "") != "" then $it.name else $it.host end) as $base
-            | ((.seen[$base] // 0) + 1) as $cnt
-            | (if $cnt > 1 then ($base + " #" + ($cnt | tostring)) else $base end) as $uname
-            | .seen[$base] = $cnt
+            | .seen as $taken
+            | (first(range(1; 63) | (if . == 1 then $base else ($base + " #" + tostring) end)
+                     | select(. != "auto" and ($taken[.] | not)))) as $uname
+            | .seen[$uname] = true
             | .out += [{i: $i, tag: ("srv-" + (($i + 1) | tostring)), uname: $uname, item: $it}])) .out as $indexed
         | ($indexed | map(.tag as $t | .item | to_ob($t))) as $obs
         | ($indexed | map({tag: .tag, name: .uname, lte: false, host: .item.host})) as $srvs
@@ -267,12 +277,18 @@ parse_universal_uris() {
                 balancers: [{tag: "auto", selector: ["srv-"], strategy: {type: "leastPing"}}],
                 rules: [
                     {type: "field", protocol: ["bittorrent"], outboundTag: "direct"},
-                    {type: "field", ip: ["geoip:private", ("ext:" + $geo + ":ru")], outboundTag: "direct"},
+                    {type: "field", ip: ["10.0.0.0/8","100.64.0.0/10","127.0.0.0/8","169.254.0.0/16","172.16.0.0/12","192.168.0.0/16","::1/128","fc00::/7","fe80::/10"], outboundTag: "direct"},
+                    {type: "field", ip: [("ext:" + $geo + ":ru")], outboundTag: "direct"},
                     {type: "field", domain: ["domain:ru", "domain:su", "domain:xn--p1ai", "domain:lan", "domain:local"], outboundTag: "direct"},
                     {type: "field", network: "tcp,udp", balancerTag: "auto"}
                 ]
             }
-          }' "$tmp/items.ndjson" > "$tmp/built.json" 2>/dev/null || return 1
+          }' "$tmp/items.ndjson" > "$tmp/built.json" 2>"$tmp/error" || {
+              if grep -q 'Xray не поддерживает insecure' "$tmp/error"; then
+                  warn "Xray не поддерживает insecure. Нужен проверяемый сертификат или его SHA-256 (pcs)."
+              fi
+              return 1
+          }
 
     jq -c '.servers' "$tmp/built.json" > "$outdir/.servers" || return 1
     jq -r '.pool | join(" ")' "$tmp/built.json" > "$outdir/.pool" || return 1
@@ -311,7 +327,10 @@ fetch_bundle() {
     echo "$DEV_MODEL" > "$RUN/model.n" && put "$RUN/model.n" "$CONF/model"
     xv=$(xray_version)
     target=$(bundle_target)
-    if is_xkeen_mode; then ua_plat="keenetic"; else ua_plat="openwrt; host=$PLATFORM"; fi
+    # Старые серверы ищут keenetic в любом поле UA, даже в host=.
+    if is_xkeen_mode; then ua_plat="keenetic"
+    elif [ "$PLATFORM" = keenetic ]; then ua_plat="openwrt; host=standalone"
+    else ua_plat="openwrt; host=$PLATFORM"; fi
     rm -f "$RUN/bundle.txt" "$RUN/bundle.hdr" "$RUN/notice.n"
     : > "$RUN/notice.n"
 
@@ -419,7 +438,10 @@ subscription_saved() {
 }
 
 save_subinfo() {
-    [ -s "$RUN/bundle.hdr" ] || return 0
+    if [ ! -s "$RUN/bundle.hdr" ]; then
+        rm -f "$RUN/subinfo" "$CONF/subinfo"
+        return 0
+    fi
     tr -d '\r' < "$RUN/bundle.hdr" | awk '
         BEGIN { FS = ":" }
         /^HTTP\// { split("", h); next }

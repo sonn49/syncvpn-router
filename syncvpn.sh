@@ -1,6 +1,6 @@
 #!/bin/sh
 
-SV_VERSION=3.0.0
+SV_VERSION=3.0.1
 FW_BACKEND=nft
 KEENETIC_MODE=""
 INIT_SYS=""
@@ -13,6 +13,7 @@ TPROXY_PORT=12701
 REDIRECT_PORT=12702
 DNS_PORT=12753
 SOCKS_PORT=10871
+TUN_SOCKS_PORT=10870
 SRV_PORT_BASE=10900
 API_PORT=10872
 METRICS_PORT=10873
@@ -192,7 +193,7 @@ valid_source() {
 
 valid_ref() {
     [ -n "$1" ] || return 1
-    printf '%s\n' "$1" | awk 'NR == 1 && /^[A-Za-z0-9_-]{1,64}$/ { ok = 1 } END { exit !(NR == 1 && ok) }'
+    printf '%s\n' "$1" | awk 'NR == 1 && length >= 3 && length <= 64 && /^[A-Za-z0-9_-]+$/ && $0 != "ref_" { ok = 1 } END { exit !(NR == 1 && ok) }'
 }
 
 trial_url() {
@@ -263,6 +264,7 @@ ping_url() {
 
 xray_up() {
     local p
+    if ! is_xkeen_mode; then [ -n "$(owned_xray_pids)" ]; return; fi
     for p in $(pidof xray 2>/dev/null); do
         [ "$(awk '{print $3}' "/proc/$p/stat" 2>/dev/null)" != Z ] && return 0
     done
@@ -283,8 +285,8 @@ via_vpn() {
 
 fetch() {
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --retry 2 --connect-timeout 15 -m 600 -o "$2" "$1" && return 0
-        via_vpn && curl -fsSL --retry 1 --connect-timeout 15 -m 600 --socks5-hostname "127.0.0.1:$SOCKS_PORT" -o "$2" "$1"
+        curl -fsSL --retry 1 --retry-max-time 30 --connect-timeout 10 -m 75 -o "$2" "$1" && return 0
+        via_vpn && curl -fsSL --connect-timeout 10 -m 75 --socks5-hostname "127.0.0.1:$SOCKS_PORT" -o "$2" "$1"
     else
         wget -q -T 60 -O "$2" "$1"
     fi
@@ -294,7 +296,7 @@ wait_core() {
     local i=0 max=${1:-30}
     sleep 2
     while [ "$i" -lt "$max" ]; do
-        port_open "$SOCKS_PORT" && { sleep 2; return 0; }
+        xray_up && port_open "$SOCKS_PORT" && { sleep 2; xray_up && return 0; }
         sleep 1; i=$((i + 1))
     done
     return 1
@@ -371,7 +373,7 @@ detect_platform() {
         BIN=/opt/bin/syncvpn
         RUN=/tmp/syncvpn
         DL=/opt/tmp/syncvpn
-        JOURNAL=/tmp/syncvpn-access.log
+        JOURNAL=$RUN/access.log
         CRONTAB=/opt/var/spool/cron/crontabs/root
         UI_DIR=/opt/share/syncvpn-ui
         KEENETIC_MODE=$(cat "$CONF/keenetic_mode" 2>/dev/null || :)
@@ -399,7 +401,7 @@ detect_platform() {
         BIN=/opt/bin/syncvpn
         RUN=/tmp/syncvpn
         DL=/opt/tmp/syncvpn
-        JOURNAL=/tmp/syncvpn-access.log
+        JOURNAL=$RUN/access.log
         CRONTAB=""
         UI_DIR=/opt/share/syncvpn-ui
         FW_BACKEND=ipt
@@ -411,7 +413,7 @@ detect_platform() {
         BIN=/opt/bin/syncvpn
         RUN=/tmp/syncvpn
         DL=/opt/tmp/syncvpn
-        JOURNAL=/tmp/syncvpn-access.log
+        JOURNAL=$RUN/access.log
         CRONTAB=/opt/var/spool/cron/crontabs/root
         UI_DIR=/opt/share/syncvpn-ui
         FW_BACKEND=ipt
@@ -424,7 +426,8 @@ detect_platform() {
         RUN=/tmp/syncvpn
         DL=$RUN
         JOURNAL=$RUN/access.log
-        CRONTAB=/etc/cron.d/syncvpn
+        if [ -f /etc/alpine-release ]; then CRONTAB=/etc/crontabs/root
+        else CRONTAB=/etc/cron.d/syncvpn; fi
         UI_DIR=/usr/local/share/syncvpn-ui
         if command -v nft >/dev/null 2>&1; then FW_BACKEND=nft; else FW_BACKEND=ipt; fi
         if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then INIT_SYS=systemd
@@ -434,7 +437,10 @@ detect_platform() {
         die "платформа не поддерживается (нужен OpenWrt, Keenetic, Asuswrt-Merlin, Padavan или Linux)"
     fi
 
-    mkdir -p "$CONF" "$RUN" "$DL" || die "не создать $CONF"
+    local private_dir
+    for private_dir in "$CONF" "$RUN" "$DL"; do
+        [ ! -L "$private_dir" ] && mkdir -p "$private_dir" && chmod 700 "$private_dir" || die "не удалось защитить $private_dir"
+    done
     for _p in /opt/sbin /opt/bin /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
         [ -d "$_p" ] || continue
         case ":$PATH:" in *":$_p:"*) ;; *) PATH="${PATH:+$PATH:}$_p" ;; esac
@@ -452,8 +458,8 @@ xray_path() {
     if is_xkeen_mode; then echo /opt/sbin/xray; return; fi
     if [ -f "$CONF/xray_path" ]; then cat "$CONF/xray_path"; return; fi
     case "$PLATFORM" in
-        keenetic|merlin|padavan) echo /opt/sbin/xray ;;
-        linux|mikrotik) echo /usr/local/bin/xray ;;
+        keenetic|merlin|padavan|linux) echo "$CONF/bin/xray" ;;
+        mikrotik) echo /usr/local/bin/xray ;;
         *) echo /usr/bin/xray ;;
     esac
 }
@@ -495,7 +501,7 @@ lan_ifaces() {
         linux)
             local wan
             wan=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
-            d=$(ip -4 route show 2>/dev/null | awk -v w="$wan" '$1 ~ /^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)/ && $3 != "" && $3 != w && $3 !~ /^(docker|veth|tun|lo)/ {print $3; exit}')
+            d=$(ip -4 route show 2>/dev/null | awk -v w="$wan" '$1 ~ /^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)/ && $2 == "dev" && $3 != "" && $3 != w && $3 !~ /^(docker|veth|tun|lo)/ {print $3; exit}')
             echo "${d:-br0}" ;;
         mikrotik) echo eth0 ;;
     esac
@@ -511,7 +517,7 @@ lan_ip() {
         [ -n "$ip" ] && { echo "$ip"; return 0; }
     fi
     ifs=$(lan_ifaces)
-    for i in $ifs br-lan br0 eth0; do
+    for i in $ifs; do
         ip=$(ip -4 addr show "$i" 2>/dev/null | awk '/inet / {split($2, a, "/"); print a[1]; exit}')
         [ -n "$ip" ] && { echo "$ip"; return 0; }
     done
@@ -650,15 +656,15 @@ pkg_add() {
 }
 
 pkg_cleanup() {
-    [ -n "$PKG_UPDATED" ] && [ -d /var/opkg-lists ] && rm -rf /var/opkg-lists
-    [ -n "$PKG_UPDATED" ] && [ -d /var/cache/apk ] && rm -rf /var/cache/apk/*
+    # Не очищаем общий кэш пакетов хоста.
     PKG_UPDATED=""
     return 0
 }
 
 ip_ok() {
     ip rule list >/dev/null 2>&1 || return 1
-    ip -4 route show table "$TABLE" >/dev/null 2>&1
+    # iproute2 возвращает ошибку для ещё не созданной таблицы.
+    ip -4 route show table main >/dev/null 2>&1
 }
 
 ensure_packages() {
@@ -679,6 +685,11 @@ ensure_packages() {
             [ -n "$need" ] && { say "ставлю пакеты:$need"; pkg_add $need || die "не поставились пакеты:$need"; }
             return 0 ;;
         linux)
+            ip_ok || need="$need iproute2"
+            if command -v apt-get >/dev/null 2>&1; then
+                command -v cron >/dev/null 2>&1 || need="$need cron"
+                command -v pidof >/dev/null 2>&1 || need="$need sysvinit-utils"
+            fi
             for p in curl jq; do
                 command -v "$p" >/dev/null 2>&1 || need="$need $p"
             done
@@ -719,12 +730,15 @@ lite_packages() {
     if [ "$sw" = 0 ] && [ ! -x /etc/init.d/zram ]; then need="$need zram-swap"; fi
     if [ -n "$need" ]; then
         say "лёгкий режим: ставлю$need"
-        pkg_add $need || warn "не поставилось:$need — работаю без них"
-        for p in $need; do echo "$p" >> "$CONF/added_pkgs"; done
+        if pkg_add $need; then
+            for p in $need; do echo "$p" >> "$CONF/added_pkgs"; done
+        else warn "не поставилось:$need — работаю без них"; fi
     fi
     grep -q ' loop$' /proc/devices 2>/dev/null || modprobe loop 2>/dev/null
     if [ -x /etc/init.d/zram ] && [ "$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo 2>/dev/null)" = 0 ]; then
-        /etc/init.d/zram enable 2>/dev/null; /etc/init.d/zram start >/dev/null 2>&1
+        if grep -qxF zram-swap "$CONF/added_pkgs" 2>/dev/null; then
+            /etc/init.d/zram enable 2>/dev/null; /etc/init.d/zram start >/dev/null 2>&1
+        fi
     fi
     [ "$sw" = 0 ] && [ "$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo 2>/dev/null)" != 0 ] && ev "лёгкий режим: включён zram-swap"
     return 0
@@ -794,7 +808,8 @@ try_download_xray() {
 install_xray() {
     local ed cur ced arch name dst free_kb old_kb avail_kb sz fsz was rc
     ed=$(edition)
-    cur=$(xray_version); ced=$(core_edition)
+    cur=$(xray_version || :); ced=$(core_edition || :)
+    if [ "$PLATFORM" = openwrt ] && [ "$(xray_path)" = /usr/bin/xray ] && [ ! -f "$CONF/xray_ours" ]; then cur=""; fi
     if [ -n "$cur" ] && [ "$ced" = "$ed" ] && ! version_lt "$cur" "$XRAY_VERSION"; then return 0; fi
     arch=$(detect_arch) || return 1
     if [ "$ed" = lite ]; then name="xray-lite-$XRAY_VERSION-$arch"; else name="xray-$XRAY_VERSION-$arch"; fi
@@ -814,10 +829,10 @@ install_xray() {
             warn "squashfs не подключился — ставлю ядро файлом"
         fi
     fi
-    try_download_xray "$arch" "$ed"; rc=$?
+    rc=0; try_download_xray "$arch" "$ed" || rc=$?
     if [ "$rc" -eq 2 ] && [ "$arch" = armv7 ]; then
         warn "armv7 не запустился — пробую armv5"
-        try_download_xray armv5 "$ed"; rc=$?
+        rc=0; try_download_xray armv5 "$ed" || rc=$?
     fi
     [ "$rc" -eq 0 ] || { warn "не удалось скачать или запустить ядро Xray ($arch)"; return 1; }
 
@@ -826,10 +841,12 @@ install_xray() {
             fsz=$(wc -c < "$DL/xray.new" 2>/dev/null); case "$fsz" in ''|*[!0-9]*) fsz=0 ;; esac
             sz=$((fsz / 1024 + 4096))
             if [ "${avail_kb:-0}" -le "$sz" ]; then dst=$RUN/xray
-            elif [ -e /usr/bin/xray ] && [ ! -f "$CONF/xray_ours" ]; then dst=$CONF/xray-core
+            elif [ -e /usr/bin/xray ] && [ ! -f "$CONF/xray_ours" ]; then dst=$CONF/bin/xray
             else dst=/usr/bin/xray; fi ;;
-        keenetic|merlin|padavan) dst=/opt/sbin/xray ;;
-        linux|mikrotik) dst=/usr/local/bin/xray ;;
+        keenetic|merlin|padavan|linux)
+            if is_xkeen_mode; then dst=/opt/sbin/xray
+            else dst=$CONF/bin/xray; fi ;;
+        mikrotik) dst=/usr/local/bin/xray ;;
     esac
 
     mkdir -p "$(dirname "$dst")"
@@ -1028,7 +1045,7 @@ fw_mode() {
     m=$(fw_mode_set)
     [ "$m" != auto ] && { echo "$m"; return 0; }
     if [ -s "$RUN/fw_mode" ]; then cat "$RUN/fw_mode"; return 0; fi
-    if tproxy_ok && ip_ok; then
+    if ip_ok && tproxy_ok; then
         echo tproxy > "$RUN/fw_mode"
         echo tproxy
     else
@@ -1118,7 +1135,7 @@ route_ready() { ip -4 route show table "$TABLE" 2>/dev/null | grep -qE '^local (
 proxy_listening() {
     is_xkeen_mode && { port_open "$SOCKS_PORT"; return; }
     if [ "$PLATFORM" = mikrotik ]; then
-        port_open "$SOCKS_PORT" && port_open "$DNS_PORT" && udp_open "$DNS_PORT"
+        port_open "$SOCKS_PORT" && port_open "$TUN_SOCKS_PORT" && port_open "$DNS_PORT" && udp_open "$DNS_PORT"
         return
     fi
     if [ "$(fw_mode)" = redirect ]; then
@@ -1148,9 +1165,16 @@ fw_ready() {
         fi
     else
         iptables -t nat -S SYNCVPN_DNS 2>/dev/null | grep -q -- "--to-ports $DNS_PORT" || return 1
+        iptables -t filter -C INPUT -j SYNCVPN_IN 2>/dev/null || return 1
         ifs=$(lan_ifaces)
         for i in $ifs; do
             iptables -t nat -C PREROUTING -i "$i" -j SYNCVPN_DNS_SEL 2>/dev/null || return 1
+            iptables -t filter -C FORWARD -i "$i" -j SYNCVPN_FWD_SEL 2>/dev/null || return 1
+            if ipv6_active; then
+                ip6tables -t filter -C INPUT -j SYNCVPN_PORT6 2>/dev/null || return 1
+                ip6tables -t filter -C FORWARD -i "$i" -j SYNCVPN_FWD6_SEL 2>/dev/null || return 1
+                ip6tables -t filter -C INPUT -i "$i" -j SYNCVPN_IN6_SEL 2>/dev/null || return 1
+            fi
             if [ "$mode" = redirect ]; then
                 iptables -t nat -C PREROUTING -i "$i" -j SYNCVPN_TCP_SEL 2>/dev/null || return 1
             else
@@ -1211,7 +1235,7 @@ fw_up_nft() {
 
     if [ "$mode" = tproxy ]; then
         if ! route_ready; then
-            ip -4 route replace local 0.0.0.0/0 dev lo table "$TABLE" && route_ready ||
+            ip -4 route add local 0.0.0.0/0 dev lo table "$TABLE" && route_ready ||
                 { fw_error "нет локального маршрута в таблице $TABLE"; return 1; }
         fi
         if ! rule_ready; then
@@ -1220,7 +1244,7 @@ fw_up_nft() {
         fi
         local _i=0
         while [ "$_i" -lt 16 ] && ip -4 rule del fwmark "$MARK" lookup "$LEGACY_TABLE" 2>/dev/null; do _i=$((_i + 1)); done
-        ip -4 route flush table "$LEGACY_TABLE" 2>/dev/null || :
+        ip -4 route del local 0.0.0.0/0 dev lo table "$LEGACY_TABLE" 2>/dev/null || :
         pre_rule="meta nfproto ipv4 meta l4proto { tcp, udp } meta mark set $MARK tproxy ip to 127.0.0.1:$TPROXY_PORT accept"
         redir_rules=""
         quic_drop=""
@@ -1228,6 +1252,7 @@ fw_up_nft() {
         pre_rule=""
         redir_rules="$fib_line
         meta nfproto ipv4 ip daddr @bypass4 return
+        meta nfproto ipv4 tcp dport 853 return
         meta nfproto ipv4 meta l4proto tcp redirect to :$REDIRECT_PORT"
         quic_drop="meta nfproto ipv4 udp dport 443 $rej4_act"
     fi
@@ -1262,6 +1287,7 @@ table inet syncvpn {
         iifname != $ifexpr return
         $sel
         meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 return
+        meta nfproto ipv4 meta l4proto { tcp, udp } th dport 853 return
         $fib_line
         meta nfproto ipv4 ip daddr @bypass4 return
         $pre_rule
@@ -1275,7 +1301,7 @@ table inet syncvpn {
     }
     chain input {
         type filter hook input priority filter - 1; policy accept;
-        iifname != { $(echo "$ifs" | awk '{for(i=1;i<=NF;i++) printf "\"%s\", ", $i}')"lo" } meta l4proto { tcp, udp } th dport { $TPROXY_PORT, $DNS_PORT, $REDIRECT_PORT } drop
+        iifname != { $(echo "$ifs" | awk '{for(i=1;i<=NF;i++) printf "\"%s\", ", $i}')"lo" } meta l4proto { tcp, udp } th dport { $TPROXY_PORT, $DNS_PORT, $REDIRECT_PORT, $UI_PORT } drop
         iifname != $ifexpr return
         $sel6
         meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 $rej6_act
@@ -1284,13 +1310,19 @@ table inet syncvpn {
         type filter hook forward priority filter - 1; policy accept;
         iifname != $ifexpr return
         $sel
-        meta l4proto { tcp, udp } th dport 853 $dot_act
+        meta nfproto ipv4 ip daddr @bypass4 return
+        meta nfproto ipv4 meta l4proto { tcp, udp } th dport 853 $dot_act
         $quic_drop
         $sel6
+        meta nfproto ipv6 meta l4proto { tcp, udp } th dport 853 $dot_act
         meta nfproto ipv6 ip6 daddr != { fc00::/7, fe80::/10 } $rej6_act
     }
 }
 EOF
+}
+
+ipv6_active() {
+    [ -r /proc/net/if_inet6 ] && awk '$6 != "lo" {found=1} END {exit !found}' /proc/net/if_inet6
 }
 
 ipt_add_dev_match() {
@@ -1298,23 +1330,23 @@ ipt_add_dev_match() {
     if [ "$dm" = only ]; then
         if [ ! -s "$listf" ]; then
             iptables -t "$table" -A "$chain" -j RETURN
-            return 0
+            return
         fi
         sed 's/#.*//' "$listf" | awk '{gsub(/^[ \t]+|[ \t]+$/, ""); if ($0 != "") print}' | while read -r v; do
             case "$v" in
-                *:*) iptables -t "$table" -A "$chain" -m mac --mac-source "$v" -j "$target" 2>/dev/null || warn "iptables: не поддерживается фильтр по MAC ($v)" ;;
-                *) iptables -t "$table" -A "$chain" -s "$v" -j "$target" 2>/dev/null || : ;;
+                *:*) iptables -t "$table" -A "$chain" -m mac --mac-source "$v" -j "$target" 2>/dev/null || { warn "iptables: не поддерживается фильтр по MAC ($v)"; exit 1; } ;;
+                *) iptables -t "$table" -A "$chain" -s "$v" -j "$target" 2>/dev/null || exit 1 ;;
             esac
-        done
+        done || return 1
         iptables -t "$table" -A "$chain" -j RETURN
     else
         if [ -s "$listf" ]; then
             sed 's/#.*//' "$listf" | awk '{gsub(/^[ \t]+|[ \t]+$/, ""); if ($0 != "") print}' | while read -r v; do
                 case "$v" in
-                    *:*) iptables -t "$table" -A "$chain" -m mac --mac-source "$v" -j RETURN 2>/dev/null || warn "iptables: не поддерживается фильтр по MAC ($v)" ;;
-                    *) iptables -t "$table" -A "$chain" -s "$v" -j RETURN 2>/dev/null || : ;;
+                    *:*) iptables -t "$table" -A "$chain" -m mac --mac-source "$v" -j RETURN 2>/dev/null || { warn "iptables: не поддерживается фильтр по MAC ($v)"; exit 1; } ;;
+                    *) iptables -t "$table" -A "$chain" -s "$v" -j RETURN 2>/dev/null || exit 1 ;;
                 esac
-            done
+            done || return 1
         fi
         iptables -t "$table" -A "$chain" -j "$target"
     fi
@@ -1324,22 +1356,22 @@ ip6t_add_mac_match() {
     local chain=$1 dm=$2 listf=$3 target=$4 has_ip4=$5 v has_mac=0
     if [ "$dm" = only ]; then
         if [ "$has_ip4" = 1 ]; then
-            ip6tables -t filter -A "$chain" -j "$target" 2>/dev/null || :
+            ip6tables -t filter -A "$chain" -j "$target" 2>/dev/null || return 1
             return 0
         fi
         if [ -s "$listf" ]; then
             sed 's/#.*//' "$listf" | awk '{gsub(/^[ \t]+|[ \t]+$/, ""); if ($0 ~ /:/) print}' | while read -r v; do
-                ip6tables -t filter -A "$chain" -m mac --mac-source "$v" -j "$target" 2>/dev/null || :
-            done
+                ip6tables -t filter -A "$chain" -m mac --mac-source "$v" -j "$target" 2>/dev/null || exit 1
+            done || return 1
         fi
-        ip6tables -t filter -A "$chain" -j RETURN 2>/dev/null || :
+        ip6tables -t filter -A "$chain" -j RETURN 2>/dev/null || return 1
     else
         if [ -s "$listf" ]; then
             sed 's/#.*//' "$listf" | awk '{gsub(/^[ \t]+|[ \t]+$/, ""); if ($0 ~ /:/) print}' | while read -r v; do
-                ip6tables -t filter -A "$chain" -m mac --mac-source "$v" -j RETURN 2>/dev/null || :
-            done
+                ip6tables -t filter -A "$chain" -m mac --mac-source "$v" -j RETURN 2>/dev/null || exit 1
+            done || return 1 || return 1
         fi
-        ip6tables -t filter -A "$chain" -j "$target" 2>/dev/null || :
+        ip6tables -t filter -A "$chain" -j "$target" 2>/dev/null || return 1
     fi
 }
 
@@ -1373,11 +1405,18 @@ fw_down_ipt() {
     if command -v ip6tables >/dev/null 2>&1; then
         ipt_del_jumps ip6tables filter FORWARD 'SYNCVPN_[A-Z0-9_]+'
         ipt_del_jumps ip6tables filter INPUT 'SYNCVPN_[A-Z0-9_]+'
-        for c in SYNCVPN_FWD6_SEL SYNCVPN_FWD6 SYNCVPN_IN6_SEL SYNCVPN_IN6; do
+        for c in SYNCVPN_FWD6_SEL SYNCVPN_FWD6 SYNCVPN_IN6_SEL SYNCVPN_IN6 SYNCVPN_PORT6; do
             ip6tables -t filter -F "$c" 2>/dev/null || :
             ip6tables -t filter -X "$c" 2>/dev/null || :
         done
     fi
+}
+
+ipt_bypass_dst() {
+    local net
+    for net in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4; do
+        iptables -t "$1" -A "$2" -d "$net" -j RETURN || return 1
+    done
 }
 
 fw_up_ipt() {
@@ -1390,7 +1429,7 @@ fw_up_ipt() {
     fw_down_ipt
     if [ "$mode" = tproxy ]; then
         if ! route_ready; then
-            ip -4 route replace local 0.0.0.0/0 dev lo table "$TABLE" && route_ready ||
+            ip -4 route add local 0.0.0.0/0 dev lo table "$TABLE" && route_ready ||
                 { fw_error "нет локального маршрута в таблице $TABLE"; return 1; }
         fi
         if ! rule_ready; then
@@ -1399,81 +1438,93 @@ fw_up_ipt() {
         fi
         local _i=0
         while [ "$_i" -lt 16 ] && ip -4 rule del fwmark "$MARK" lookup "$LEGACY_TABLE" 2>/dev/null; do _i=$((_i + 1)); done
-        ip -4 route flush table "$LEGACY_TABLE" 2>/dev/null || :
-        iptables -t mangle -N SYNCVPN_TP
-        iptables -t mangle -N SYNCVPN_SEL
-        iptables -t mangle -A SYNCVPN_TP -p tcp --dport 53 -j RETURN
-        iptables -t mangle -A SYNCVPN_TP -p udp --dport 53 -j RETURN
-        ipt_bypass_dst mangle SYNCVPN_TP
+        ip -4 route del local 0.0.0.0/0 dev lo table "$LEGACY_TABLE" 2>/dev/null || :
+        iptables -t mangle -N SYNCVPN_TP || return 1
+        iptables -t mangle -N SYNCVPN_SEL || return 1
+        iptables -t mangle -A SYNCVPN_TP -p tcp --dport 53 -j RETURN || return 1
+        iptables -t mangle -A SYNCVPN_TP -p udp --dport 53 -j RETURN || return 1
+        iptables -t mangle -A SYNCVPN_TP -p tcp --dport 853 -j RETURN || return 1
+        iptables -t mangle -A SYNCVPN_TP -p udp --dport 853 -j RETURN || return 1
+        ipt_bypass_dst mangle SYNCVPN_TP || return 1
         iptables -t mangle -A SYNCVPN_TP -m addrtype --dst-type LOCAL -j RETURN 2>/dev/null || :
-        iptables -t mangle -A SYNCVPN_TP -p tcp -j TPROXY --on-port "$TPROXY_PORT" --on-ip 127.0.0.1 --tproxy-mark "$MARK"
-        iptables -t mangle -A SYNCVPN_TP -p udp -j TPROXY --on-port "$TPROXY_PORT" --on-ip 127.0.0.1 --tproxy-mark "$MARK"
-        ipt_add_dev_match mangle SYNCVPN_SEL "$dm" "$listf" SYNCVPN_TP
+        iptables -t mangle -A SYNCVPN_TP -p tcp -j TPROXY --on-port "$TPROXY_PORT" --on-ip 127.0.0.1 --tproxy-mark "$MARK" || return 1
+        iptables -t mangle -A SYNCVPN_TP -p udp -j TPROXY --on-port "$TPROXY_PORT" --on-ip 127.0.0.1 --tproxy-mark "$MARK" || return 1
+        ipt_add_dev_match mangle SYNCVPN_SEL "$dm" "$listf" SYNCVPN_TP || return 1
         for i in $ifs; do
-            iptables -t mangle -A PREROUTING -i "$i" -j SYNCVPN_SEL
+            iptables -t mangle -A PREROUTING -i "$i" -j SYNCVPN_SEL || return 1
         done
     else
-        iptables -t nat -N SYNCVPN_TCP
-        iptables -t nat -N SYNCVPN_TCP_SEL
-        iptables -t nat -A SYNCVPN_TCP -p tcp --dport 53 -j RETURN
-        ipt_bypass_dst nat SYNCVPN_TCP
+        iptables -t nat -N SYNCVPN_TCP || return 1
+        iptables -t nat -N SYNCVPN_TCP_SEL || return 1
+        iptables -t nat -A SYNCVPN_TCP -p tcp --dport 53 -j RETURN || return 1
+        iptables -t nat -A SYNCVPN_TCP -p tcp --dport 853 -j RETURN || return 1
+        ipt_bypass_dst nat SYNCVPN_TCP || return 1
         iptables -t nat -A SYNCVPN_TCP -m addrtype --dst-type LOCAL -j RETURN 2>/dev/null || :
-        iptables -t nat -A SYNCVPN_TCP -p tcp -j REDIRECT --to-ports "$REDIRECT_PORT"
-        ipt_add_dev_match nat SYNCVPN_TCP_SEL "$dm" "$listf" SYNCVPN_TCP
+        iptables -t nat -A SYNCVPN_TCP -p tcp -j REDIRECT --to-ports "$REDIRECT_PORT" || return 1
+        ipt_add_dev_match nat SYNCVPN_TCP_SEL "$dm" "$listf" SYNCVPN_TCP || return 1
         for i in $ifs; do
-            iptables -t nat -A PREROUTING -i "$i" -j SYNCVPN_TCP_SEL
+            iptables -t nat -A PREROUTING -i "$i" -j SYNCVPN_TCP_SEL || return 1
         done
     fi
 
-    iptables -t nat -N SYNCVPN_DNS
-    iptables -t nat -N SYNCVPN_DNS_SEL
-    iptables -t nat -A SYNCVPN_DNS -p udp --dport 53 -j REDIRECT --to-ports "$DNS_PORT"
-    iptables -t nat -A SYNCVPN_DNS -p tcp --dport 53 -j REDIRECT --to-ports "$DNS_PORT"
-    ipt_add_dev_match nat SYNCVPN_DNS_SEL "$dm" "$listf" SYNCVPN_DNS
+    iptables -t nat -N SYNCVPN_DNS || return 1
+    iptables -t nat -N SYNCVPN_DNS_SEL || return 1
+    iptables -t nat -A SYNCVPN_DNS -p udp --dport 53 -j REDIRECT --to-ports "$DNS_PORT" || return 1
+    iptables -t nat -A SYNCVPN_DNS -p tcp --dport 53 -j REDIRECT --to-ports "$DNS_PORT" || return 1
+    ipt_add_dev_match nat SYNCVPN_DNS_SEL "$dm" "$listf" SYNCVPN_DNS || return 1
     for i in $ifs; do
-        iptables -t nat -A PREROUTING -i "$i" -j SYNCVPN_DNS_SEL
+        iptables -t nat -A PREROUTING -i "$i" -j SYNCVPN_DNS_SEL || return 1
     done
 
-    iptables -t filter -N SYNCVPN_IN
-    iptables -t filter -A SYNCVPN_IN -i lo -j RETURN
+    iptables -t filter -N SYNCVPN_IN || return 1
+    iptables -t filter -A SYNCVPN_IN -i lo -j RETURN || return 1
     for i in $ifs; do
-        iptables -t filter -A SYNCVPN_IN -i "$i" -j RETURN
+        iptables -t filter -A SYNCVPN_IN -i "$i" -j RETURN || return 1
     done
-    for p in "$TPROXY_PORT" "$DNS_PORT" "$REDIRECT_PORT"; do
-        iptables -t filter -A SYNCVPN_IN -p tcp --dport "$p" -j DROP
-        iptables -t filter -A SYNCVPN_IN -p udp --dport "$p" -j DROP
+    for p in "$TPROXY_PORT" "$DNS_PORT" "$REDIRECT_PORT" "$UI_PORT"; do
+        iptables -t filter -A SYNCVPN_IN -p tcp --dport "$p" -j DROP || return 1
+        iptables -t filter -A SYNCVPN_IN -p udp --dport "$p" -j DROP || return 1
     done
-    iptables -t filter -I INPUT 1 -j SYNCVPN_IN
+    iptables -t filter -I INPUT 1 -j SYNCVPN_IN || return 1
 
-    iptables -t filter -N SYNCVPN_FWD
-    iptables -t filter -N SYNCVPN_FWD_SEL
+    iptables -t filter -N SYNCVPN_FWD || return 1
+    iptables -t filter -N SYNCVPN_FWD_SEL || return 1
+    ipt_bypass_dst filter SYNCVPN_FWD || return 1
     if [ "$mode" = redirect ]; then
         iptables -t filter -A SYNCVPN_FWD -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable 2>/dev/null || \
-            iptables -t filter -A SYNCVPN_FWD -p udp --dport 443 -j DROP
+            iptables -t filter -A SYNCVPN_FWD -p udp --dport 443 -j DROP || return 1
     fi
-    iptables -t filter -A SYNCVPN_FWD -p tcp --dport 853 -j REJECT 2>/dev/null || iptables -t filter -A SYNCVPN_FWD -p tcp --dport 853 -j DROP
-    iptables -t filter -A SYNCVPN_FWD -p udp --dport 853 -j REJECT 2>/dev/null || iptables -t filter -A SYNCVPN_FWD -p udp --dport 853 -j DROP
-    ipt_add_dev_match filter SYNCVPN_FWD_SEL "$dm" "$listf" SYNCVPN_FWD
+    iptables -t filter -A SYNCVPN_FWD -p tcp --dport 853 -j REJECT 2>/dev/null || iptables -t filter -A SYNCVPN_FWD -p tcp --dport 853 -j DROP || return 1
+    iptables -t filter -A SYNCVPN_FWD -p udp --dport 853 -j REJECT 2>/dev/null || iptables -t filter -A SYNCVPN_FWD -p udp --dport 853 -j DROP || return 1
+    ipt_add_dev_match filter SYNCVPN_FWD_SEL "$dm" "$listf" SYNCVPN_FWD || return 1
     for i in $ifs; do
-        iptables -t filter -I FORWARD 1 -i "$i" -j SYNCVPN_FWD_SEL
+        iptables -t filter -I FORWARD 1 -i "$i" -j SYNCVPN_FWD_SEL || return 1
     done
 
-    if command -v ip6tables >/dev/null 2>&1; then
+    if ipv6_active; then
         [ -s "$listf" ] && [ -n "$(dev_elems "$listf" ip)" ] && has_ip4=1
-        ip6tables -t filter -N SYNCVPN_FWD6 2>/dev/null || ip6tables -t filter -F SYNCVPN_FWD6
-        ip6tables -t filter -N SYNCVPN_FWD6_SEL 2>/dev/null || ip6tables -t filter -F SYNCVPN_FWD6_SEL
-        ip6tables -t filter -N SYNCVPN_IN6 2>/dev/null || ip6tables -t filter -F SYNCVPN_IN6
-        ip6tables -t filter -N SYNCVPN_IN6_SEL 2>/dev/null || ip6tables -t filter -F SYNCVPN_IN6_SEL
-        ip6tables -t filter -A SYNCVPN_FWD6 -d fc00::/7 -j RETURN
-        ip6tables -t filter -A SYNCVPN_FWD6 -d fe80::/10 -j RETURN
-        ip6tables -t filter -A SYNCVPN_FWD6 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || ip6tables -t filter -A SYNCVPN_FWD6 -j DROP
-        ip6tables -t filter -A SYNCVPN_IN6 -p udp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || ip6tables -t filter -A SYNCVPN_IN6 -p udp --dport 53 -j DROP
-        ip6tables -t filter -A SYNCVPN_IN6 -p tcp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || ip6tables -t filter -A SYNCVPN_IN6 -p tcp --dport 53 -j DROP
-        ip6t_add_mac_match SYNCVPN_FWD6_SEL "$dm" "$listf" SYNCVPN_FWD6 "$has_ip4"
-        ip6t_add_mac_match SYNCVPN_IN6_SEL "$dm" "$listf" SYNCVPN_IN6 "$has_ip4"
+        ip6tables -t filter -N SYNCVPN_FWD6 2>/dev/null || ip6tables -t filter -F SYNCVPN_FWD6 || return 1
+        ip6tables -t filter -N SYNCVPN_FWD6_SEL 2>/dev/null || ip6tables -t filter -F SYNCVPN_FWD6_SEL || return 1
+        ip6tables -t filter -N SYNCVPN_IN6 2>/dev/null || ip6tables -t filter -F SYNCVPN_IN6 || return 1
+        ip6tables -t filter -N SYNCVPN_IN6_SEL 2>/dev/null || ip6tables -t filter -F SYNCVPN_IN6_SEL || return 1
+        ip6tables -t filter -N SYNCVPN_PORT6 || return 1
+        ip6tables -t filter -A SYNCVPN_PORT6 -i lo -j RETURN || return 1
+        for i in $ifs; do ip6tables -t filter -A SYNCVPN_PORT6 -i "$i" -j RETURN || return 1; done
+        for p in "$TPROXY_PORT" "$DNS_PORT" "$REDIRECT_PORT" "$UI_PORT"; do
+            ip6tables -t filter -A SYNCVPN_PORT6 -p tcp --dport "$p" -j DROP || return 1
+            ip6tables -t filter -A SYNCVPN_PORT6 -p udp --dport "$p" -j DROP || return 1
+        done
+        ip6tables -t filter -I INPUT 1 -j SYNCVPN_PORT6 || return 1
+        ip6tables -t filter -A SYNCVPN_FWD6 -d fc00::/7 -j RETURN || return 1
+        ip6tables -t filter -A SYNCVPN_FWD6 -d fe80::/10 -j RETURN || return 1
+        ip6tables -t filter -A SYNCVPN_FWD6 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || ip6tables -t filter -A SYNCVPN_FWD6 -j DROP || return 1
+        ip6tables -t filter -A SYNCVPN_IN6 -p udp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || ip6tables -t filter -A SYNCVPN_IN6 -p udp --dport 53 -j DROP || return 1
+        ip6tables -t filter -A SYNCVPN_IN6 -p tcp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || ip6tables -t filter -A SYNCVPN_IN6 -p tcp --dport 53 -j DROP || return 1
+        ip6t_add_mac_match SYNCVPN_FWD6_SEL "$dm" "$listf" SYNCVPN_FWD6 "$has_ip4" || return 1
+        ip6t_add_mac_match SYNCVPN_IN6_SEL "$dm" "$listf" SYNCVPN_IN6 "$has_ip4" || return 1
         for i in $ifs; do
-            ip6tables -t filter -I FORWARD 1 -i "$i" -j SYNCVPN_FWD6_SEL 2>/dev/null || :
-            ip6tables -t filter -I INPUT 1 -i "$i" -j SYNCVPN_IN6_SEL 2>/dev/null || :
+            ip6tables -t filter -I FORWARD 1 -i "$i" -j SYNCVPN_FWD6_SEL 2>/dev/null || return 1
+            ip6tables -t filter -I INPUT 1 -i "$i" -j SYNCVPN_IN6_SEL 2>/dev/null || return 1
         done
     fi
 }
@@ -1486,13 +1537,20 @@ fw_up() {
         { fw_error "неверный IP, подсеть или MAC — настройки устройств не применены"; return 1; }
     mode=$(fw_mode)
     if [ "$PLATFORM" = linux ]; then
-        sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || :
-        sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1 || :
+        if [ ! -s "$RUN/sysctl.prev" ]; then
+            sysctl -n net.ipv4.ip_forward net.ipv4.conf.all.rp_filter > "$RUN/sysctl.prev" 2>/dev/null || return 1
+        fi
+        sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || return 1
+        sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1 || return 1
     fi
     if [ "$FW_BACKEND" = nft ]; then
         fw_up_nft "$mode" || return 1
     else
-        fw_up_ipt "$mode" || return 1
+        if ipv6_active && ! command -v ip6tables >/dev/null 2>&1; then
+            fw_error "для активного IPv6 нужен ip6tables"
+            return 1
+        fi
+        fw_up_ipt "$mode" || { fw_down_ipt; fw_error "не удалось установить все правила iptables"; return 1; }
     fi
     fw_ready || { fw_error "не удалось подтвердить перехват трафика ($FW_BACKEND/$mode)"; return 1; }
     w=$(hw_offload_warn)
@@ -1505,7 +1563,11 @@ fw_wait_up() {
     [ "$PLATFORM" = mikrotik ] && return 0
     local i=0
     while [ "$i" -lt 30 ]; do
-        proxy_listening && { fw_up; return; }
+        [ ! -f "$CONF/off" ] && [ ! -f "$CONF/pending" ] || return 0
+        if xray_up && proxy_listening; then
+            fw_ready || fw_up
+            return
+        fi
         sleep 1; i=$((i + 1))
     done
     warn "Xray не открыл порты перехвата за 30 с — перехват не включаю"
@@ -1521,10 +1583,17 @@ fw_down() {
     else
         fw_down_ipt
     fi
+    if [ "$PLATFORM" = linux ] && [ -s "$RUN/sysctl.prev" ]; then
+        local forward rp
+        forward=$(sed -n 1p "$RUN/sysctl.prev"); rp=$(sed -n 2p "$RUN/sysctl.prev")
+        case "$forward:$rp" in [01]:[012])
+            sysctl -w "net.ipv4.ip_forward=$forward" "net.ipv4.conf.all.rp_filter=$rp" >/dev/null 2>&1 && rm -f "$RUN/sysctl.prev" ;;
+        esac
+    fi
     for t in "$TABLE" "$LEGACY_TABLE"; do
         local _i=0
         while [ "$_i" -lt 16 ] && ip -4 rule del fwmark "$MARK" lookup "$t" 2>/dev/null; do _i=$((_i + 1)); done
-        ip -4 route flush table "$t" 2>/dev/null || :
+        ip -4 route del local 0.0.0.0/0 dev lo table "$t" 2>/dev/null || :
     done
 }
 
@@ -1594,7 +1663,6 @@ uri_lines_to_tsv() {
         query = ""
         qp = index(rest, "?")
         if (qp > 0) { query = substr(rest, qp + 1); rest = substr(rest, 1, qp - 1) }
-        sub(/\/.*$/, "", rest)
         at = 0
         for (k = length(rest); k >= 1; k--) if (substr(rest, k, 1) == "@") { at = k; break }
         if (at == 0) {
@@ -1603,6 +1671,7 @@ uri_lines_to_tsv() {
         }
         userinfo = urldec(substr(rest, 1, at - 1))
         hpstr = substr(rest, at + 1)
+        sub(/\/.*$/, "", hpstr)
         host = ""; port = ""
         if (substr(hpstr, 1, 1) == "[") {
             rb = index(hpstr, "]")
@@ -1615,7 +1684,8 @@ uri_lines_to_tsv() {
             host = substr(hpstr, 1, col - 1)
             port = substr(hpstr, col + 1)
         }
-        if (host == "" || port !~ /^[0-9]+$/) next
+        if (host == "" || port !~ /^[0-9]+$/ || port + 0 < 1 || port + 0 > 65535) next
+        port = port + 0
         if (scheme == "hy2") scheme = "hysteria2"
         print scheme "\t" clean(userinfo) "\t" clean(host) "\t" port "\t" clean(query) "\t" clean(frag)
     }' "$1"
@@ -1652,6 +1722,7 @@ parse_universal_uris() {
                     host=${host%:*}
                     host=${host#\[}; host=${host%\]}
                     case "$port" in ''|*[!0-9]*) continue ;; esac
+                    [ "$port" -ge 1 ] 2>/dev/null && [ "$port" -le 65535 ] || continue
                     scheme=ss ;;
                 *) continue ;;
             esac
@@ -1685,6 +1756,14 @@ parse_universal_uris() {
     jq -s -c --arg ping "$PING_URL_DEFAULT" --arg geo "$GEO_FILE" \
         --argjson tport "$TPROXY_PORT" --argjson rport "$REDIRECT_PORT" --argjson sport "$SOCKS_PORT" \
         --arg target "$(bundle_target)" '
+        def verify($q):
+            ($q.pcs // $q.pinsha256 // $q.pinnedpeercertsha256 // "") as $pin
+            | ($q.vcn // $q.verifypeercertbyname // "") as $name
+            | if $pin == "" and $name == "" and
+                 (($q.insecure // $q.allowinsecure // "0" | ascii_downcase) as $v | $v == "1" or $v == "true")
+              then error("Xray не поддерживает insecure. Нужен проверяемый сертификат или его SHA-256 (pcs).")
+              else (if $pin != "" then {pinnedPeerCertSha256:$pin} else {} end)
+                 + (if $name != "" then {verifyPeerCertByName:$name} else {} end) end;
         def to_ob($tag):
             if .scheme == "vless" then
                 (.q // {}) as $q
@@ -1704,9 +1783,8 @@ parse_universal_uris() {
                             publicKey: ($q.pbk // ""), shortId: ($q.sid // ""), spiderX: ($q.spx // "/")
                           }}
                            elif $sec == "tls" then {tlsSettings: ({
-                            serverName: $sni, fingerprint: ($q.fp // "chrome"),
-                            allowInsecure: (($q.insecure // $q.allowinsecure // "0") == "1" or ($q.insecure // "") == "true")
-                          } + (if ($q.alpn // "") != "" then {alpn: ($q.alpn | split(","))} else {} end))}
+                            serverName: $sni, fingerprint: ($q.fp // "chrome")
+                          } + verify($q) + (if ($q.alpn // "") != "" then {alpn: ($q.alpn | split(","))} else {} end))}
                            else {} end)
                         + (if $net == "ws" then {wsSettings: {path: ($q.path // "/"), host: ($q.host // $sni)}}
                            elif $net == "xhttp" or $net == "splithttp" then {xhttpSettings: {path: ($q.path // "/"), host: ($q.host // $sni), mode: ($q.mode // "auto")}}
@@ -1725,11 +1803,10 @@ parse_universal_uris() {
                         {network: "hysteria",
                          hysteriaSettings: {version: 2, auth: .user},
                          security: "tls",
-                         tlsSettings: {
+                         tlsSettings: ({
                             serverName: $sni,
-                            alpn: ["h3"],
-                            allowInsecure: (($q.insecure // $q.allowinsecure // "0") == "1" or ($q.insecure // "") == "true")
-                         }}
+                             alpn: ["h3"]
+                         } + verify($q))}
                         + (if ($q.obfs // "") == "salamander" and ($q["obfs-password"] // "") != "" then
                             {finalmask: {udp: [{type: "salamander", settings: {password: $q["obfs-password"]}}]}}
                            else {} end)
@@ -1745,11 +1822,12 @@ parse_universal_uris() {
                     settings: {servers: [{address: .host, port: .port, password: .user}]},
                     streamSettings: (
                         {network: (if $net == "tcp" then "raw" else $net end), security: $sec}
-                        + (if $sec == "tls" then {tlsSettings: {
-                            serverName: $sni, fingerprint: ($q.fp // "chrome"),
-                            allowInsecure: (($q.insecure // $q.allowinsecure // "0") == "1" or ($q.insecure // "") == "true")
-                          }} else {} end)
+                        + (if $sec == "tls" then {tlsSettings: ({
+                            serverName: $sni, fingerprint: ($q.fp // "chrome")
+                          } + verify($q))} else {} end)
                         + (if $net == "ws" then {wsSettings: {path: ($q.path // "/"), host: ($q.host // $sni)}}
+                           elif $net == "xhttp" or $net == "splithttp" then {xhttpSettings: {path: ($q.path // "/"), host: ($q.host // $sni), mode: ($q.mode // "auto")}}
+                           elif $net == "httpupgrade" then {httpupgradeSettings: {path: ($q.path // "/"), host: ($q.host // $sni)}}
                            elif $net == "grpc" then {grpcSettings: {serviceName: ($q.servicename // "")}}
                            else {} end)
                     )
@@ -1766,16 +1844,17 @@ parse_universal_uris() {
                     + (if .net == "ws" then {wsSettings: {
                         path: (if (.path // "") != "" then .path else "/" end),
                         host: (if (.host_hdr // "") != "" then .host_hdr else .host end)
-                      }} else {} end)
+                      }} elif .net == "grpc" then {grpcSettings: {serviceName: .path}} else {} end)
                  )}
             else empty end;
         .[:60] as $items
         | (reduce range(0; ($items | length)) as $i ({out: [], seen: {}};
             ($items[$i]) as $it
             | (if ($it.name // "") != "" then $it.name else $it.host end) as $base
-            | ((.seen[$base] // 0) + 1) as $cnt
-            | (if $cnt > 1 then ($base + " #" + ($cnt | tostring)) else $base end) as $uname
-            | .seen[$base] = $cnt
+            | .seen as $taken
+            | (first(range(1; 63) | (if . == 1 then $base else ($base + " #" + tostring) end)
+                     | select(. != "auto" and ($taken[.] | not)))) as $uname
+            | .seen[$uname] = true
             | .out += [{i: $i, tag: ("srv-" + (($i + 1) | tostring)), uname: $uname, item: $it}])) .out as $indexed
         | ($indexed | map(.tag as $t | .item | to_ob($t))) as $obs
         | ($indexed | map({tag: .tag, name: .uname, lte: false, host: .item.host})) as $srvs
@@ -1797,12 +1876,18 @@ parse_universal_uris() {
                 balancers: [{tag: "auto", selector: ["srv-"], strategy: {type: "leastPing"}}],
                 rules: [
                     {type: "field", protocol: ["bittorrent"], outboundTag: "direct"},
-                    {type: "field", ip: ["geoip:private", ("ext:" + $geo + ":ru")], outboundTag: "direct"},
+                    {type: "field", ip: ["10.0.0.0/8","100.64.0.0/10","127.0.0.0/8","169.254.0.0/16","172.16.0.0/12","192.168.0.0/16","::1/128","fc00::/7","fe80::/10"], outboundTag: "direct"},
+                    {type: "field", ip: [("ext:" + $geo + ":ru")], outboundTag: "direct"},
                     {type: "field", domain: ["domain:ru", "domain:su", "domain:xn--p1ai", "domain:lan", "domain:local"], outboundTag: "direct"},
                     {type: "field", network: "tcp,udp", balancerTag: "auto"}
                 ]
             }
-          }' "$tmp/items.ndjson" > "$tmp/built.json" 2>/dev/null || return 1
+          }' "$tmp/items.ndjson" > "$tmp/built.json" 2>"$tmp/error" || {
+              if grep -q 'Xray не поддерживает insecure' "$tmp/error"; then
+                  warn "Xray не поддерживает insecure. Нужен проверяемый сертификат или его SHA-256 (pcs)."
+              fi
+              return 1
+          }
 
     jq -c '.servers' "$tmp/built.json" > "$outdir/.servers" || return 1
     jq -r '.pool | join(" ")' "$tmp/built.json" > "$outdir/.pool" || return 1
@@ -1841,7 +1926,10 @@ fetch_bundle() {
     echo "$DEV_MODEL" > "$RUN/model.n" && put "$RUN/model.n" "$CONF/model"
     xv=$(xray_version)
     target=$(bundle_target)
-    if is_xkeen_mode; then ua_plat="keenetic"; else ua_plat="openwrt; host=$PLATFORM"; fi
+    # Старые серверы ищут keenetic в любом поле UA, даже в host=.
+    if is_xkeen_mode; then ua_plat="keenetic"
+    elif [ "$PLATFORM" = keenetic ]; then ua_plat="openwrt; host=standalone"
+    else ua_plat="openwrt; host=$PLATFORM"; fi
     rm -f "$RUN/bundle.txt" "$RUN/bundle.hdr" "$RUN/notice.n"
     : > "$RUN/notice.n"
 
@@ -1949,7 +2037,10 @@ subscription_saved() {
 }
 
 save_subinfo() {
-    [ -s "$RUN/bundle.hdr" ] || return 0
+    if [ ! -s "$RUN/bundle.hdr" ]; then
+        rm -f "$RUN/subinfo" "$CONF/subinfo"
+        return 0
+    fi
     tr -d '\r' < "$RUN/bundle.hdr" | awk '
         BEGIN { FS = ":" }
         /^HTTP\// { split("", h); next }
@@ -2137,6 +2228,8 @@ if ($lists | length) != 9 or any($lists[]; type != "array") or (.routing.rules |
 | if has("inbounds") then
     .inbounds = (
         [.inbounds[] | select((.tag | startswith("test-") | not) and .tag != "dns-in" and .tag != "redirect-in")
+         | select($fwmode != "tun" or .tag != "tproxy-in")
+         | if $fwmode == "tun" and .tag == "socks-in" then ., (.tag = "tun-in" | .port = $tun_port) else . end
          | if .tag == "tproxy-in" and $fwmode == "redirect" then
              .port = $rport
              | (if (.settings | has("network")) then .settings.network = "tcp" else .settings.allowedNetwork = "tcp" end)
@@ -2180,6 +2273,10 @@ apply_user_rules() {
         via_json "$3/.servers" || return 1
     } > "$RUN/lists.json" || return 1
     servers=$(test_servers "$3") || return 1
+    if [ "$fwm" = tun ]; then
+        # HEV передаёт LAN в SOCKS, отдельного TPROXY-входа в контейнере нет.
+        set -- "$1" '["tun-in"]' "$3"
+    fi
     loops=$(cat "$3"/*.json | jq -s -c '[.[] | .outbounds[]? | select(.protocol == "loopback")
         | {key: .tag, value: .settings.inboundTag}] | from_entries' 2>/dev/null) || return 1
     blk=$(jq -r '[to_entries[] | select(.value.k == "block") | .key] | .[0] // empty' "$3/.obmap" 2>/dev/null) || return 1
@@ -2187,7 +2284,7 @@ apply_user_rules() {
     jq -ec --slurpfile lists "$RUN/lists.json" --arg blk "$blk" \
         --argjson client "$2" --arg mode "$mode" --arg fwmode "$fwm" --argjson lite "$(lite_json)" \
         --argjson servers "$servers" --argjson loops "$loops" --arg pick "$pick" \
-        --argjson base "$SRV_PORT_BASE" --argjson api "$API_PORT" \
+        --argjson base "$SRV_PORT_BASE" --argjson api "$API_PORT" --argjson tun_port "$TUN_SOCKS_PORT" \
         --argjson metrics "$METRICS_PORT" --argjson dns_port "$DNS_PORT" --argjson rport "$REDIRECT_PORT" \
         -f "$RUN/rules.jq" "$1" > "$1.u" \
         && mv -f "$1.u" "$1" || { warn "свои правила не применились (jq)"; rm -f "$1.u"; return 1; }
@@ -2310,6 +2407,10 @@ user_rules_into() {
     write_rules_jq || return 1
     tags=$(client_tags "$1") && apply_user_rules "$f" "$tags" "$1" || return 1
     tune_outbounds "$1" && keenetic_multiline "$1" || return 1
+    if [ "$(core_edition)" = lite ] && jq -es 'any(.[] | .outbounds[]?; .streamSettings.network == "grpc")' "$1"/*.json >/dev/null; then
+        warn "Для gRPC нужно полное ядро Xray. Выберите full или подписку без gRPC."
+        return 1
+    fi
     if ! is_xkeen_mode && [ -f "$CONF/journal" ]; then
         jq -c --arg a "$JOURNAL" '.log.access = $a | .log.dnsLog = false' "$f" > "$f.d" && mv -f "$f.d" "$f"
     fi
@@ -2482,7 +2583,12 @@ hook_add() {
         chmod 755 "$file"
     fi
     grep -qF "$HOOK_MARK" "$file" 2>/dev/null && sed -i "/$HOOK_MARK/d" "$file"
-    printf '%s  %s\n' "$line" "$HOOK_MARK" >> "$file"
+    # Не оставляем хук после завершающего exit 0.
+    awk -v hook="$line  $HOOK_MARK" '
+      !done && /^exit([ \t]+0)?[ \t]*$/ { print hook; done=1 }
+      {print}
+      END {if(!done) print hook}' "$file" > "$file.tmp.$$" &&
+        mv -f "$file.tmp.$$" "$file" || return 1
     chmod 755 "$file"
 }
 
@@ -2491,15 +2597,23 @@ hook_del() {
     return 0
 }
 
+owned_xray_pids() {
+    local p
+    for p in $(pidof xray xray-core 2>/dev/null); do
+        tr '\000' '\n' < "/proc/$p/cmdline" 2>/dev/null | grep -Fxq "$XCONF/config.json" && echo "$p"
+    done
+    return 0
+}
+
 kill_xray() {
     local p i=0
-    for p in $(pidof xray 2>/dev/null); do
+    for p in $(owned_xray_pids); do
         kill "$p" 2>/dev/null || :
     done
-    while xray_up && [ "$i" -lt 5 ]; do
+    while [ "$i" -lt 5 ] && [ -n "$(owned_xray_pids)" ]; do
         sleep 1; i=$((i + 1))
     done
-    for p in $(pidof xray 2>/dev/null); do
+    for p in $(owned_xray_pids); do
         kill -9 "$p" 2>/dev/null || :
     done
 }
@@ -2509,10 +2623,7 @@ write_hotplug() {
     mkdir -p "$(dirname "$f")"
     cat > "$RUN/hotplug.n" <<EOF
 #!/bin/sh
-[ "\$ACTION" = ifup ] || exit 0
-[ -x "$BIN" ] || exit 0
-[ ! -f "$CONF/off" ] && [ ! -f "$CONF/pending" ] || exit 0
-"$BIN" fw-ifup >/dev/null 2>&1
+if [ "\$ACTION" = ifup ] && [ -x "$BIN" ]; then "$BIN" fw-ifup >/dev/null 2>&1 || :; fi
 EOF
     chmod 755 "$RUN/hotplug.n" && put "$RUN/hotplug.n" "$f"
 
@@ -2532,9 +2643,7 @@ EOF
         mkdir -p "$(dirname "$HOTPLUG_FW")"
         cat > "$RUN/hotplug-fw.n" <<EOF
 #!/bin/sh
-[ -x "$BIN" ] || exit 0
-[ ! -f "$CONF/off" ] && [ ! -f "$CONF/pending" ] || exit 0
-"$BIN" fw-ifup >/dev/null 2>&1
+if [ -x "$BIN" ]; then "$BIN" fw-ifup >/dev/null 2>&1 || :; fi
 EOF
         chmod 755 "$RUN/hotplug-fw.n" && put "$RUN/hotplug-fw.n" "$HOTPLUG_FW"
     fi
@@ -2581,7 +2690,7 @@ PIDF=/opt/var/run/syncvpn-xray.pid
 start() {
     [ -f "$CONF/off" ] || [ -f "$CONF/pending" ] && return 0
     [ -s "$XCONF/config.json" ] || return 0
-    [ -f "\$PIDF" ] && kill -0 "\$(cat "\$PIDF" 2>/dev/null)" 2>/dev/null && return 0
+    [ -f "\$PIDF" ] && "$BIN" core-owned "\$(cat "\$PIDF" 2>/dev/null)" && return 0
     ulimit -n 65535 2>/dev/null || :
     env XRAY_LOCATION_ASSET="$ASSET" \$("$BIN" go-env) "\$("$BIN" xray-path)" run -c "$XCONF/config.json" >/dev/null 2>&1 &
     echo \$! > "\$PIDF"
@@ -2589,16 +2698,8 @@ start() {
 }
 stop() {
     "$BIN" fw-down >/dev/null 2>&1
-    if [ -f "\$PIDF" ]; then
-        kill "\$(cat "\$PIDF" 2>/dev/null)" 2>/dev/null || :
-        rm -f "\$PIDF"
-    fi
-    i=0
-    while [ "\$i" -lt 5 ] && pidof xray >/dev/null 2>&1; do
-        for p in \$(pidof xray 2>/dev/null); do kill "\$p" 2>/dev/null || :; done
-        sleep 1; i=\$((i + 1))
-    done
-    for p in \$(pidof xray 2>/dev/null); do kill -9 "\$p" 2>/dev/null || :; done
+    "$BIN" core-stop
+    rm -f "\$PIDF"
 }
 case "\$1" in
     start) start ;;
@@ -2643,7 +2744,8 @@ command="\$($BIN xray-path)"
 command_args="run -c $XCONF/config.json"
 command_background=true
 pidfile=/run/syncvpn-xray.pid
-start_pre() { export XRAY_LOCATION_ASSET="$ASSET"; }
+depend() { need net; }
+start_pre() { [ ! -f "$CONF/off" ] && [ ! -f "$CONF/pending" ] || return 1; "$BIN" ensure-core || return 1; export XRAY_LOCATION_ASSET="$ASSET" \$("$BIN" go-env); }
 start_post() { "$BIN" fw-wait-up >/dev/null 2>&1; }
 stop_post() { "$BIN" fw-down >/dev/null 2>&1; }
 EOF
@@ -2768,13 +2870,30 @@ restart_proxy() {
 restart_checked() {
     if restart_proxy; then
         [ -f "$CONF/off" ] || [ -f "$CONF/pending" ] && return 0
-        if wait_core 60; then
+        if wait_core 60 && { [ -z "$NEW_URL" ] || probe "$SOCKS_PORT" 8 "$PING_URL_DEFAULT"; }; then
             is_xkeen_mode && return 0
-            proxy_listening && { fw_ready || fw_up; } && return 0
+            if proxy_listening; then
+                if [ "$PLATFORM" = mikrotik ]; then
+                    # При первом пуске HEV запускается после завершения install.
+                    return 0
+                fi
+                { fw_ready || fw_up; } && return 0
+            fi
         fi
     fi
-    warn "ядро не запустилось — возвращаю прежний конфиг"
-    if [ -n "$REPLACED" ]; then restore_config && restart_proxy; fi
+    warn "не удалось проверить запуск и соединение — возвращаю прежний конфиг"
+    if [ -n "$REPLACED" ]; then
+        restore_config || return 1
+        if is_xkeen_mode || [ -s "$XCONF/config.json" ]; then restart_proxy
+        else
+            fw_down
+            case "$PLATFORM" in
+                openwrt) /etc/init.d/syncvpn stop >/dev/null 2>&1 ;;
+                linux) [ "$INIT_SYS" != systemd ] || systemctl stop syncvpn >/dev/null 2>&1; kill_xray ;;
+                *) kill_xray ;;
+            esac
+        fi
+    fi
     return 1
 }
 
@@ -2795,7 +2914,7 @@ cron_install() {
     h=$(hwid | md5sum | cut -c1-4)
     case "$h" in [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) ;; *) h=0000 ;; esac
     m=$(( 0x$h % 60 ))
-    n=$(jq -r '.hours // 1 | floor' "$(subinfo_file)" 2>/dev/null)
+    n=$(jq -r '.hours // 1 | floor' "$(subinfo_file)" 2>/dev/null || :)
     case "$n" in ''|*[!0-9]*) n=1 ;; esac
     [ "$n" -lt 1 ] && n=1; [ "$n" -gt 24 ] && n=24
     if [ "$n" -eq 1 ]; then hh='*'; else hh="*/$n"; fi
@@ -2803,16 +2922,16 @@ cron_install() {
     if [ "$PLATFORM" = merlin ]; then
         cru d syncvpn_upd >/dev/null 2>&1 || :
         cru d syncvpn_wd >/dev/null 2>&1 || :
-        cru a syncvpn_upd "$m $hh * * * $BIN update >/dev/null 2>&1"
+        cru a syncvpn_upd "$m $hh * * * $BIN update >/dev/null 2>&1" || return 1
         cru a syncvpn_wd "*/5 * * * * $BIN watchdog >/dev/null 2>&1"
-        return 0
+        return $?
     fi
 
-    if [ "$PLATFORM" = linux ]; then
+    if [ "$PLATFORM" = linux ] && [ "$CRONTAB" = /etc/cron.d/syncvpn ]; then
         mkdir -p "$(dirname "$CRONTAB")"
         printf '%s %s * * * root %s update >/dev/null 2>&1\n*/5 * * * * root %s watchdog >/dev/null 2>&1\n' \
             "$m" "$hh" "$BIN" "$BIN" > "$RUN/cron.n" && chmod 644 "$RUN/cron.n" && put "$RUN/cron.n" "$CRONTAB"
-        return 0
+        return $?
     fi
 
     mkdir -p "$(dirname "$CRONTAB")"; touch "$CRONTAB"
@@ -2820,17 +2939,22 @@ cron_install() {
     cur=$(grep -E 'syncvpn (update|watchdog)([[:space:]]|$)' "$CRONTAB" 2>/dev/null || true)
     if [ "$1" = quiet ] && [ "$cur" = "$want" ]; then
         cron_kick
-        return 0
+        return $?
     fi
     { grep -vE 'syncvpn (update|watchdog)([[:space:]]|$)' "$CRONTAB" 2>/dev/null || true; printf '%s\n' "$want"; } > "$CRONTAB.tmp.$$" \
         && mv -f "$CRONTAB.tmp.$$" "$CRONTAB" || { rm -f "$CRONTAB.tmp.$$"; return 1; }
-    cron_kick restart
+    cron_kick restart || return 1
     [ "$1" = quiet ] && ev "расписание: подписка раз в $n ч, сторож каждые 5 мин"
     return 0
 }
 
 cron_kick() {
     local s c
+    if [ "$PLATFORM" = linux ] && [ "$INIT_SYS" = openrc ] && [ "$CRONTAB" = /etc/crontabs/root ]; then
+        rc-update add crond default >/dev/null 2>&1
+        rc-service crond start >/dev/null 2>&1
+        return
+    fi
     if [ "$PLATFORM" = openwrt ]; then
         [ "$1" = restart ] && { /etc/init.d/cron enable 2>/dev/null; /etc/init.d/cron restart >/dev/null 2>&1; }
         return 0
@@ -2860,7 +2984,7 @@ cron_remove() {
         cru d syncvpn_wd >/dev/null 2>&1 || :
         return 0
     fi
-    if [ "$PLATFORM" = linux ]; then
+    if [ "$PLATFORM" = linux ] && [ "$CRONTAB" = /etc/cron.d/syncvpn ]; then
         rm -f "$CRONTAB"
         return 0
     fi
@@ -2871,7 +2995,7 @@ cron_remove() {
 
 ui_url() {
     local a
-    a=$(lan_ip); [ -n "$a" ] || a=192.168.1.1
+    a=$(lan_ip) || return 1
     if [ "$PLATFORM" = openwrt ] && [ -f /www/luci-static/resources/view/syncvpn.js ]; then
         echo "http://$a/cgi-bin/luci/admin/services/syncvpn (LuCI → Службы → SyncVPN)"
     elif [ -f "$UI_DIR/index.html" ]; then
@@ -2908,7 +3032,8 @@ install_ui() {
         if command -v apt-get >/dev/null 2>&1; then
             pkg_add lighttpd || { warn "не поставился lighttpd — управление командами syncvpn"; return 0; }
         elif command -v apk >/dev/null 2>&1; then
-            pkg_add lighttpd lighttpd-mod_cgi || { warn "не поставился lighttpd — управление командами syncvpn"; return 0; }
+            if [ "$PLATFORM" = openwrt ]; then pkg_add lighttpd lighttpd-mod-cgi
+            else pkg_add lighttpd; fi || { warn "не поставился lighttpd — управление командами syncvpn"; return 0; }
         else
             pkg_add lighttpd lighttpd-mod-cgi || { warn "не поставился lighttpd — управление командами syncvpn"; return 0; }
         fi
@@ -2967,6 +3092,19 @@ EOF
         return 0
     fi
 
+    if [ "$PLATFORM" = linux ] && [ "$INIT_SYS" = openrc ]; then
+        cat > "$RUN/syncvpn-ui.n" <<EOF
+#!/sbin/openrc-run
+command="$lt"
+command_args="-D -f $CONF/lighttpd.conf"
+command_background=true
+pidfile="/run/syncvpn-ui-openrc.pid"
+depend() { need net; }
+EOF
+        chmod 755 "$RUN/syncvpn-ui.n" && put "$RUN/syncvpn-ui.n" "$ui_init" || return 1
+        rc-update add syncvpn-ui default && rc-service syncvpn-ui restart || warn "проверьте веб-панель (OpenRC)"
+        return 0
+    fi
     if [ "$PLATFORM" = openwrt ]; then
         cat > "$RUN/syncvpn-ui.n" <<EOF
 #!/bin/sh /etc/rc.common
@@ -2989,19 +3127,25 @@ EOF
     cat > "$RUN/syncvpn-ui.n" <<EOF
 #!/bin/sh
 P="$pidf"
+ui_running() {
+    pid=\$(cat "\$P" 2>/dev/null) || return 1
+    case "\$pid" in ''|*[!0-9]*) return 1 ;; esac
+    tr '\000' '\n' < "/proc/\$pid/cmdline" 2>/dev/null | grep -Fxq "$CONF/lighttpd.conf"
+}
 case "\$1" in
-    start) [ -f "\$P" ] && kill -0 "\$(cat "\$P" 2>/dev/null)" 2>/dev/null && exit 0
+    start) ui_running && exit 0
         i=0; ip=""
         while [ "\$i" -lt 10 ]; do
             ip=\$("$BIN" lan-ip 2>/dev/null)
             [ -n "\$ip" ] && break
             sleep 1; i=\$((i + 1))
         done
-        if [ -n "\$ip" ] && [ -f "$CONF/lighttpd.conf" ]; then
+        [ -n "\$ip" ] || exit 1
+        if [ -f "$CONF/lighttpd.conf" ]; then
             sed "s/^server\.bind = .*/server.bind = \"\$ip\"/" "$CONF/lighttpd.conf" > "$CONF/lighttpd.conf.tmp.\$\$" && mv -f "$CONF/lighttpd.conf.tmp.\$\$" "$CONF/lighttpd.conf"
         fi
         "$lt" -f "$CONF/lighttpd.conf" ;;
-    stop) [ -f "\$P" ] && kill "\$(cat "\$P" 2>/dev/null)" 2>/dev/null; rm -f "\$P" ;;
+    stop) ui_running && kill "\$pid" 2>/dev/null; rm -f "\$P" ;;
     restart) "\$0" stop; sleep 1; "\$0" start ;;
     *) echo "\$0 start|stop|restart" ;;
 esac
@@ -3022,6 +3166,9 @@ remove_ui() {
         rm -f /etc/systemd/system/syncvpn-ui.service
         systemctl daemon-reload >/dev/null 2>&1 || :
     fi
+    if [ "$PLATFORM" = linux ] && [ "$INIT_SYS" = openrc ]; then
+        rc-update del syncvpn-ui default >/dev/null 2>&1 || :
+    fi
     for p in /opt/etc/init.d/S99syncvpn-ui /etc/init.d/syncvpn-ui; do
         [ -x "$p" ] && "$p" stop >/dev/null 2>&1
         [ "$PLATFORM" = openwrt ] && [ -x "$p" ] && "$p" disable >/dev/null 2>&1 || :
@@ -3031,9 +3178,11 @@ remove_ui() {
 }
 
 probe() {
-    local k code
-    for k in 1 2; do
-        code=$(curl -s -o /dev/null -m "${2:-8}" -w '%{http_code}' --socks5-hostname "127.0.0.1:$1" "$(ping_url)" 2>/dev/null)
+    local url code primary secondary=https://www.gstatic.com/generate_204
+    primary=${3:-$(ping_url)}
+    [ "$primary" != "$secondary" ] || secondary=$PING_URL_DEFAULT
+    for url in "$primary" "$secondary"; do
+        code=$(curl -s -o /dev/null -m "${2:-8}" -w '%{http_code}' --socks5-hostname "127.0.0.1:$1" "$url" 2>/dev/null) || continue
         case "$code" in 2??|3??) return 0 ;; esac
     done
     return 1
@@ -3073,6 +3222,7 @@ self_update() {
         || { rm -f "$BIN.tmp.$$" "$RUN/syncvpn.sh.new"; return 0; }
     say "модуль обновлён до $("$BIN" version)"
     ev "модуль обновился: $SV_VERSION → $("$BIN" version)"
+    "$BIN" refresh-hooks >/dev/null 2>&1 || warn "проверьте автозапуск SyncVPN"
     "$BIN" ui-install >/dev/null 2>&1
     "$BIN" cron-install >/dev/null 2>&1
     unlock
@@ -3139,8 +3289,17 @@ pick_health() {
     return 1
 }
 
+watch_lock() {
+    lock || return 1
+    if [ -f "$CONF/off" ] || [ -f "$CONF/pending" ] || [ "$1" != "$(conf_sig)" ]; then
+        unlock
+        return 1
+    fi
+}
+
 vpn_health() {
-    local t vf
+    local t vf stamp
+    stamp=$(conf_sig)
     if probe "$SOCKS_PORT" 10; then echo ok > "$RUN/vpn_health"; rm -f "$RUN/vpn_fail"; return 0; fi
     echo fail > "$RUN/vpn_health"
     probe_direct || { rm -f "$RUN/vpn_fail"; return 0; }
@@ -3162,12 +3321,18 @@ vpn_health() {
             return 0 ;;
         esac
     fi
+    watch_lock "$stamp" || return 0
     ev "через VPN нет ответа — перезапускаю ядро"
-    lock && { restart_proxy; unlock; }
+    restart_proxy || warn "перезапуск не удался"
+    unlock
 }
 
-cmd_watchdog() {
-    local n
+cmd_watchdog() (
+    local n stamp
+    lock_busy && return 0
+    take_lock "$RUN/watch.lock" || return 0
+    trap 'unlock; drop_lock "$RUN/watch.lock"' EXIT
+    stamp=$(conf_sig)
     [ -f "$CONF/off" ] || [ -f "$CONF/pending" ] && return 0
     [ -s "$CONF/sub_url" ] || return 0
     trim_journal
@@ -3178,11 +3343,17 @@ cmd_watchdog() {
         fi
         if xray_up; then
             if proxy_listening; then
-                fw_ready || { fw_up && ev "восстановил перехват и маршрут"; }
+                if ! fw_ready && [ "$PLATFORM" != mikrotik ]; then
+                    watch_lock "$stamp" || return 0
+                    fw_ready || { fw_up && ev "восстановил перехват и маршрут"; }
+                    unlock
+                fi
             elif ! lock_busy && [ "$(mono_age "$RUN/port_fail")" -lt 600 ]; then
                 rm -f "$RUN/port_fail"
                 ev "Xray не слушает порты — перезапускаю"
-                lock && { restart_proxy; unlock; }
+                watch_lock "$stamp" || return 0
+                proxy_listening || restart_proxy
+                unlock
                 return 0
             else
                 mark_mono "$RUN/port_fail"
@@ -3191,7 +3362,7 @@ cmd_watchdog() {
             rm -f "$RUN/port_fail"
         else
             lock_busy && return 0
-            lock || return 0
+            watch_lock "$stamp" || return 0
             if ! xray_up; then
                 fw_ready && { warn "Xray не запущен — снимаю перехват, интернет напрямую"; fw_down; }
                 ev "ядро Xray не работало — запускаю"
@@ -3209,7 +3380,9 @@ cmd_watchdog() {
         fi
         rm -f "$RUN/xkeen_wait"
         ev "ядро Xray не работало — запускаю XKeen"
-        xkeen_run -start
+        watch_lock "$stamp" || return 0
+        xray_up || xkeen_run -start
+        unlock
         return 0
     fi
     rm -f "$RUN/xkeen_wait"
@@ -3225,7 +3398,7 @@ cmd_watchdog() {
         fi
     fi
     return 0
-}
+)
 
 doc_item() {
     local status=$1 name=$2 detail=$3 fix=$4
@@ -3236,6 +3409,7 @@ doc_item() {
         printf '[%s] %s — %s\n' "$status" "$name" "$detail"
         [ -n "$fix" ] && printf '       → %s\n' "$fix"
     fi
+    return 0
 }
 
 cmd_doctor() {
@@ -3281,7 +3455,7 @@ cmd_doctor() {
             if [ "$fwm" = redirect ]; then
                 doc_item WARN "Перехват трафика" "активен в режиме REDIRECT (TCP + DNS, без TPROXY UDP)" "для полного UDP нужен модуль TPROXY в ядре прошивки"
             else
-                doc_item OK "Перехват трафика" "активен ($FW_BACKEND/tproxy, LAN: $(lan_ifaces))" ""
+                doc_item OK "Перехват трафика" "активен ($FW_BACKEND/$fwm, LAN: $(lan_ifaces))" ""
             fi
         else
             doc_item FAIL "Перехват трафика" "правила или порты не подняты ($FW_BACKEND/$fwm)" "выполните: syncvpn restart"
@@ -3298,7 +3472,8 @@ cmd_doctor() {
     if [ "$PLATFORM" = merlin ]; then
         cru l 2>/dev/null | grep -q syncvpn_upd && cron_ok=1
     elif [ "$PLATFORM" = linux ]; then
-        [ -s "$CRONTAB" ] && cron_ok=1
+        grep -q 'syncvpn watchdog' "$CRONTAB" 2>/dev/null && grep -q 'syncvpn update' "$CRONTAB" 2>/dev/null &&
+            { pidof cron >/dev/null 2>&1 || pidof crond >/dev/null 2>&1; } && cron_ok=1
     elif [ "$PLATFORM" = openwrt ] || [ "$PLATFORM" = mikrotik ]; then
         grep -q 'syncvpn update' "$CRONTAB" 2>/dev/null && cron_ok=1
     else
@@ -3340,7 +3515,8 @@ cmd_doctor() {
 
 sys_json() {
     local p rss=0 up=0 hz
-    p=$(pidof xray 2>/dev/null | awk '{print $1}')
+    if is_xkeen_mode; then p=$(pidof xray 2>/dev/null | awk '{print $1}')
+    else p=$(owned_xray_pids | head -n1); fi
     if [ -n "$p" ]; then
         rss=$(awk '/^VmRSS:/ {r = $2} /^RssFile:/ {f = $2; h = 1} END {print (h ? r - f : r)}' "/proc/$p/status" 2>/dev/null)
         hz=$(awk '{print $22}' "/proc/$p/stat" 2>/dev/null)
@@ -3455,8 +3631,7 @@ cmd_ui_state() {
           sys: ($sys | json(null)),
           pick: ($pick | split("\n") | .[0] // "" | chomp), pick_missing: ($pick_missing | chomp), pick_down: ($pick_down | num),
           fallback: $fallback, journal: $journal, hy2_compat: $compat, health: ($health | chomp),
-          key: (if $u == "" then "" else ($u | split("/")) as $p
-                | if ($p | length) > 3 then ($p[0:3] | join("/")) + "/…" + $u[-4:] else $u[0:12] + "…" end end),
+          key: (if $u == "" then "" elif ($u | test("^[A-Za-z0-9+.-]+://")) then ($u | split(":")[0]) + "://…" else "…" end),
           auto_now: $auto_now,
           job: {id: ($job_id | num), cmd: ($job | chomp), running: $job_running, rc: ($job_rc | num),
                 log: ($job_log | chomp | split("\n") | .[-25:] | map(ltrimstr("SyncVPN: ")) | join("\n"))}}'
@@ -3530,7 +3705,8 @@ cmd_ui_save() {
     local f=$1 rc
     case "$f" in
         *".."*) warn "bad path"; return 1 ;;
-        "$RUN"/ui-save*) ;;
+        "$RUN"/ui-save.*|"$RUN"/ui-save-*.txt)
+            case "${f#"$RUN"/ui-save}" in *[!a-zA-Z0-9._-]*) warn "bad path"; return 1 ;; esac ;;
         *) warn "bad path"; return 1 ;;
     esac
     [ -f "$f" ] && [ ! -L "$f" ] || { warn "нет файла $f"; return 1; }
@@ -3602,6 +3778,9 @@ cmd_ui_apply() {
         ev "настройки изменены в веб-панели"
     else
         copy_settings "$RUN/ui-prev" "$CONF" || warn "не удалось вернуть настройки"
+        if can_manage_devices && [ ! -f "$CONF/off" ] && [ ! -f "$CONF/pending" ] && proxy_listening; then
+            fw_up || warn "проверьте перехват после отката"
+        fi
         warn "настройки не применены, проверьте журнал"
         return 1
     fi
@@ -3615,8 +3794,9 @@ cmd_ui_job() {
     take_lock "$RUN/job.lock" || { echo busy; return 0; }
     if ui_job_busy; then drop_lock "$RUN/job.lock"; echo busy; return 0; fi
     id=$(($(read_int "$RUN/ui-job.id") + 1))
+    rm -f "$RUN/ui-job.rc"
+    echo "$1${2:+ $2}" > "$RUN/ui-job.cmd"; : > "$RUN/ui-job.log"
     echo "$id" > "$RUN/ui-job.id"
-    echo "$1${2:+ $2}" > "$RUN/ui-job.cmd"; rm -f "$RUN/ui-job.rc"; : > "$RUN/ui-job.log"
     ( "$BIN" "$1" $2 > "$RUN/ui-job.log" 2>&1; echo $? > "$RUN/ui-job.rc" ) </dev/null >/dev/null 2>&1 &
     echo $! > "$RUN/ui-job.pid"
     drop_lock "$RUN/job.lock"
@@ -3669,13 +3849,14 @@ cmd_install() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --no-key) no_key=1; shift ;;
-            --ref) ref=$2; shift 2 ;;
+            --ref) [ -n "$2" ] || die "укажите слаг после --ref"; ref=$2; shift 2 ;;
             --ref=*) ref=${1#--ref=}; shift ;;
             --standalone) force_kmode=standalone; shift ;;
             --xkeen) force_kmode=xkeen; shift ;;
-            --mode) force_fwm=$2; shift 2 ;;
+            --mode) [ -n "$2" ] || die "укажите режим после --mode"; force_fwm=$2; shift 2 ;;
             --mode=*) force_fwm=${1#--mode=}; shift ;;
-            *) [ -z "$url" ] && url=$1; shift ;;
+            --*) die "неизвестный параметр установки" ;;
+            *) [ -z "$url" ] || die "ожидается один ключ"; url=$1; shift ;;
         esac
     done
     if [ -n "$ref" ]; then
@@ -3684,10 +3865,15 @@ cmd_install() {
     if [ -z "$url" ]; then
         no_key=1
     else
+        [ "$no_key" = 0 ] || die "ключ и --no-key несовместимы"
         valid_source "$url" || die "нужна ссылка подписки (https://…) или ключ (vless://, hy2://, trojan://, ss://, vmess://)"
     fi
 
     lock || exit 1
+    if [ "$no_key" = 1 ] && [ -s "$CONF/sub_url" ]; then
+        die "ключ уже настроен. Для замены используйте syncvpn key"
+    fi
+    case "$force_fwm" in ""|auto|tproxy|redirect) ;; *) die "режим должен быть auto, tproxy или redirect" ;; esac
     check_memory
     ensure_clock
 
@@ -3717,6 +3903,7 @@ cmd_install() {
             echo standalone > "$CONF/keenetic_mode"
             XCONF=$CONF/xray; ASSET=$CONF
             ensure_packages
+            install_xray || die "не удалось установить автономное ядро Xray"
         fi
     fi
 
@@ -3726,15 +3913,15 @@ cmd_install() {
         cp "$0" "$BIN.tmp.$$" && chmod 755 "$BIN.tmp.$$" && sh -n "$BIN.tmp.$$" && mv -f "$BIN.tmp.$$" "$BIN" \
             || { rm -f "$BIN.tmp.$$"; die "не удалось установить $BIN"; }
     fi
-    install_geo force
+    install_geo force || die "не удалось установить базу GeoIP"
 
     if [ "$no_key" = 1 ]; then
         touch "$CONF/pending"
         rm -f "$CONF/off"
         [ -s "$CONF/lan_if" ] || lan_ifaces > "$CONF/lan_if"
         install_ui
-        service_install
-        cron_install
+        service_install || die "не удалось установить службу VPN"
+        cron_install || warn "проверьте расписание: syncvpn doctor"
         ev "модуль $SV_VERSION установлен (ожидает ключ)"
         say "установлено без ключа. Откройте веб-панель и добавьте ключ или подключите тест:"
         u=$(ui_url) && say "панель: $u"
@@ -3743,33 +3930,61 @@ cmd_install() {
     fi
 
     NEW_URL=$url
-    fetch_bundle; rc=$?
+    rc=0; fetch_bundle || rc=$?
     [ $rc -eq 3 ] && die "подписка не активна — продлите её и запустите: syncvpn update"
     [ $rc -eq 0 ] || die "подписка не скачалась — проверьте ссылку и интернет"
     user_rules_into "$RUN/new" || die "ошибка сборки правил — конфиг не изменён"
     test_config "$RUN/new" || die "конфиг не прошёл проверку Xray"
-    save_source && apply_files all && record_live && subscription_saved || die "не удалось записать настройки"
-    rm -f "$CONF/off" "$CONF/pending"
     install_ui
     [ -s "$CONF/lan_if" ] || lan_ifaces > "$CONF/lan_if"
-    disable_conflicts
-    service_install
-    cron_install
+    service_install || die "не удалось установить службу VPN"
+    save_source && apply_files all || die "не удалось записать настройки"
+    [ -s "$CONF/sub_url" ] || touch "$CONF/pending"
+    activate_candidate || die "не удалось запустить VPN, проверьте syncvpn doctor"
+    cron_install || warn "проверьте расписание: syncvpn doctor"
     if is_xkeen_mode; then
         say "запускаю Xray через XKeen — это может занять пару минут"
     fi
-    restart_proxy
-    wait_core
     ev "модуль $SV_VERSION установлен ($PLATFORM, $(source_kind))"
     u=$(hw_offload_warn)
     [ -n "$u" ] && warn "внимание: $u"
-    cmd_check && say "готово. Команды: syncvpn status | doctor | check | update | uninstall"
+    [ "$PLATFORM" != mikrotik ] && cmd_check && say "готово. Команды: syncvpn status | doctor | check | update | uninstall"
     ( "$BIN" ping </dev/null >/dev/null 2>&1 & )
     u=$(ui_url) && say "веб-панель: $u"
+    return 0
+}
+
+restore_conflicts() {
+    local s
+    [ -f "$CONF/disabled_services" ] || return 0
+    while IFS= read -r s; do
+        [ -x "/etc/init.d/$s" ] || continue
+        "/etc/init.d/$s" enable && "/etc/init.d/$s" start >/dev/null 2>&1 || warn "проверьте службу $s"
+    done < "$CONF/disabled_services"
+    rm -f "$CONF/disabled_services"
+}
+
+activate_candidate() {
+    local first=0
+    if [ -f "$CONF/pending" ]; then
+        first=1
+        rm -f "$CONF/pending" || return 1
+        [ -s "$CONF/lan_if" ] || lan_ifaces > "$CONF/lan_if"
+        disable_conflicts
+    fi
+    if ! restart_checked; then
+        if [ "$first" = 1 ]; then
+            touch "$CONF/pending"
+            fw_down
+            restore_conflicts
+        fi
+        return 1
+    fi
+    record_live && subscription_saved
 }
 
 cmd_update() {
-    local core_was core_now d all rc was_pending=0
+    local core_was core_now d all rc
     lock || return 1
     self_update "$1"
     [ -f "$CONF/pending" ] && [ -z "$NEW_URL" ] && { say "ключ ещё не добавлен (syncvpn key '<ссылка>')"; return 0; }
@@ -3790,7 +4005,7 @@ cmd_update() {
     install_xray >/dev/null || warn "ядро $XRAY_VERSION не встало — работает $core_was"
     XBIN=$(xray_path); core_now="$(xray_version) $(core_edition)"
     install_geo || return 1
-    fetch_bundle; rc=$?
+    rc=0; fetch_bundle || rc=$?
     [ $rc -eq 3 ] && { warn "оставляю прежний конфиг"; return 3; }
     [ $rc -eq 0 ] || { warn "оставляю прежний конфиг"; return 1; }
     user_rules_into "$RUN/new" || { fail "ошибка сборки правил — оставляю прежний конфиг"; return 1; }
@@ -3799,30 +4014,17 @@ cmd_update() {
     core_env
     if [ "$core_was" != "$core_now" ] || [ -n "$NEW_URL" ]; then all=all; else all=; fi
     save_source && apply_files "$all" || { fail "не удалось записать конфиг — проверьте место"; return 1; }
-    if [ -f "$CONF/pending" ] && [ -n "$NEW_URL" ]; then
-        was_pending=1
-        rm -f "$CONF/pending"
-        [ -s "$CONF/lan_if" ] || lan_ifaces > "$CONF/lan_if"
-        disable_conflicts
-    fi
-    if [ -n "$REPLACED" ] || [ "$was_pending" = 1 ]; then
+    if [ -n "$REPLACED" ] || [ -f "$CONF/pending" ] || [ "$core_was" != "$core_now" ]; then
         say "конфиг обновлён, перезапускаю"
         if [ "$applied" = pool ]; then ev "«Автовыбор»: включены новые ноды пула"
         else ev "подписка обновлена${d:+ ($d)} — перезапуск"; fi
-        if ! restart_checked; then
-            [ "$was_pending" = 1 ] && touch "$CONF/pending"
-            fail "новый конфиг не запустился"; return 1
-        fi
-    elif [ "$core_was" != "$core_now" ]; then
-        ev "ядро Xray обновлено: $core_was → $core_now"
-        restart_checked || { fail "новое ядро не запустилось"; return 1; }
-    elif [ "$applied" = held ]; then
-        say "ноды пула отложены до ночи, перезапуск не нужен"
+        activate_candidate || { fail "новый конфиг не применён"; return 1; }
     else
-        say "без изменений"
+        if [ "$applied" = held ]; then say "ноды пула отложены до ночи, перезапуск не нужен"
+        else say "без изменений"; fi
+        record_live && subscription_saved || { fail "не удалось сохранить обновление"; return 1; }
     fi
-    record_live && subscription_saved || { fail "не удалось сохранить обновление"; return 1; }
-    cron_install quiet
+    cron_install quiet || warn "проверьте расписание: syncvpn doctor"
 }
 
 cmd_ensure_core() {
@@ -3838,7 +4040,7 @@ cmd_ensure_core() {
     if [ -n "$img" ] && [ -f "$img" ] && [ "${XBIN##*/}" = xray ] && loop_ok && core_mount "$img" "${XBIN%/xray}" >/dev/null; then
         rm -f "$RUN/xray_ver"; drop_lock "$RUN/core.lock"; return 0
     fi
-    install_xray; rc=$?
+    rc=0; install_xray || rc=$?
     drop_lock "$RUN/core.lock"
     return $rc
 }
@@ -3925,9 +4127,14 @@ cmd_lan() {
         echo "LAN-интерфейсы: $(lan_ifaces)"
         return 0
     fi
-    printf '%s\n' "$*" > "$CONF/lan_if"
+    local i
+    for i in "$@"; do
+        case "$i" in ''|lo|[-.]*|*[!a-zA-Z0-9_.-]*) die "неверное имя LAN-интерфейса" ;; esac
+        ip link show dev "$i" >/dev/null 2>&1 || die "интерфейс $i не найден"
+    done
+    printf '%s\n' "$*" > "$CONF/lan_if" || return 1
     say "LAN-интерфейсы: $(lan_ifaces)"
-    [ ! -f "$CONF/off" ] && [ ! -f "$CONF/pending" ] && proxy_listening && fw_up
+    if [ ! -f "$CONF/off" ] && [ ! -f "$CONF/pending" ] && proxy_listening; then fw_up; fi
 }
 
 cmd_journal() {
@@ -4198,6 +4405,7 @@ cmd_ping() {
 }
 
 cmd_off() {
+    [ "$PLATFORM" != mikrotik ] || die "сначала отключите перенаправление клиентов в RouterOS"
     lock || return 1
     touch "$CONF/off"
     ev "VPN выключен"
@@ -4226,10 +4434,14 @@ cmd_on() {
     [ "$PLATFORM" = linux ] && [ "$INIT_SYS" = systemd ] && systemctl enable syncvpn >/dev/null 2>&1 || :
     [ "$PLATFORM" = linux ] && [ "$INIT_SYS" = openrc ] && rc-update add syncvpn default >/dev/null 2>&1 || :
     is_xkeen_mode && xkeen_autostart on
-    restart_proxy
+    if ! restart_checked; then
+        touch "$CONF/off"
+        fw_down
+        warn "не удалось включить VPN"
+        return 1
+    fi
     say "VPN включён"
     unlock
-    wait_core
     cmd_check
 }
 
@@ -4327,6 +4539,7 @@ cmd_status() {
 cmd_check() {
     local tr ip loc code ms
     [ -f "$CONF/pending" ] && { warn "ключ не добавлен"; return 1; }
+    [ ! -f "$CONF/off" ] || { warn "VPN выключен"; return 1; }
     if ! is_xkeen_mode && [ ! -f "$CONF/off" ] && ! (proxy_listening && fw_ready); then
         echo "fail $(date +%s) intercept" > "$RUN/check"
         warn "перехват трафика не работает — выполните syncvpn doctor"
@@ -4336,8 +4549,7 @@ cmd_check() {
     tr=$(curl -s -m 15 --socks5-hostname "127.0.0.1:$SOCKS_PORT" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
     ip=$(echo "$tr" | sed -n 's/^ip=//p'); loc=$(echo "$tr" | sed -n 's/^loc=//p')
     [ -n "$ip" ] || ip=$(curl -s -m 15 --socks5-hostname "127.0.0.1:$SOCKS_PORT" https://api.ipify.org 2>/dev/null)
-    code=$(curl -s -m 15 -o /dev/null -w '%{http_code}' --socks5-hostname "127.0.0.1:$SOCKS_PORT" "$(ping_url)")
-    case "$code" in 2??|3??) ;; *) ip="" ;; esac
+    if ! probe "$SOCKS_PORT" 8; then ip=""; fi
     if [ -n "$ip" ] && echo "$ip" | grep -qE '^[0-9a-fA-F.:]+$'; then
         mkdir -p "$RUN/check.d.$$"; TAG=auto ping_one auto "$RUN/check.d.$$"
         ms=$(awk '{print $2}' "$RUN/check.d.$$/auto" 2>/dev/null); rm -rf "$RUN/check.d.$$"
@@ -4355,6 +4567,7 @@ cmd_check() {
 
 cmd_uninstall() {
     local xp mp s
+    [ "$PLATFORM" != mikrotik ] || die "для удаления используйте uninstall-mikrotik.rsc в RouterOS"
     lock || return 1
     cron_remove
     remove_ui
@@ -4390,27 +4603,28 @@ cmd_uninstall() {
             else
                 /opt/etc/init.d/S95syncvpn stop 2>/dev/null
                 fw_down
-                rm -f /opt/etc/init.d/S95syncvpn /opt/etc/ndm/netfilter.d/095-syncvpn.sh /opt/sbin/xray "$JOURNAL"
+                rm -f /opt/etc/init.d/S95syncvpn /opt/etc/ndm/netfilter.d/095-syncvpn.sh "$JOURNAL"
                 rm -rf "$CONF" "$RUN" "$DL"
             fi ;;
         merlin)
             /opt/etc/init.d/S95syncvpn stop 2>/dev/null
             fw_down
             for s in /jffs/scripts/firewall-start /jffs/scripts/nat-start /jffs/scripts/services-start /jffs/scripts/post-mount; do hook_del "$s"; done
-            rm -f /opt/etc/init.d/S95syncvpn /opt/sbin/xray "$JOURNAL"
+            rm -f /opt/etc/init.d/S95syncvpn "$JOURNAL"
             rm -rf "$CONF" "$RUN" "$DL" ;;
         padavan)
             /opt/etc/init.d/S95syncvpn stop 2>/dev/null
             fw_down
             hook_del /etc/storage/post_firewall.sh
             command -v mtd_storage.sh >/dev/null 2>&1 && mtd_storage.sh save >/dev/null 2>&1 || :
-            rm -f /opt/etc/init.d/S95syncvpn /opt/sbin/xray "$JOURNAL"
+            rm -f /opt/etc/init.d/S95syncvpn "$JOURNAL"
             rm -rf "$CONF" "$RUN" "$DL" ;;
         linux)
             [ "$INIT_SYS" = systemd ] && { systemctl disable --now syncvpn >/dev/null 2>&1; rm -f /etc/systemd/system/syncvpn.service; systemctl daemon-reload >/dev/null 2>&1; }
             [ "$INIT_SYS" = openrc ] && { rc-service syncvpn stop >/dev/null 2>&1; rc-update del syncvpn default >/dev/null 2>&1; rm -f /etc/init.d/syncvpn; }
             fw_down
-            rm -f /usr/local/bin/xray "$JOURNAL"
+            kill_xray
+            rm -f "$JOURNAL"
             rm -rf "$CONF" "$RUN" ;;
     esac
     rm -f "$BIN"
@@ -4424,6 +4638,7 @@ edit_settings() {
     lock && copy_settings "$CONF" "$RUN/cli-prev" || return 1
     if "$command" "$@"; then return 0; fi
     copy_settings "$RUN/cli-prev" "$CONF" || warn "не удалось вернуть настройки"
+    if can_manage_devices && [ ! -f "$CONF/off" ] && proxy_listening; then fw_up || warn "проверьте перехват"; fi
     return 1
 }
 
@@ -4439,6 +4654,12 @@ case "$1" in
     ui-apply)     cmd_ui_apply ;;
     ui-key)       key=$(cat "$RUN/ui-key" 2>/dev/null || :); rm -f "$RUN/ui-key"; cmd_ui_key "$key" ;;
     ui-install)   install_ui ;;
+    refresh-hooks)
+        case "$PLATFORM" in
+            openwrt) core_env ;;
+            linux) write_init_linux ;;
+            keenetic|merlin|padavan) is_xkeen_mode || write_init_entware ;;
+        esac ;;
     cron-install) cron_install ;;
     cgi)          cmd_cgi ;;
     status)       cmd_status ;;
@@ -4453,15 +4674,17 @@ case "$1" in
     uninstall)    cmd_uninstall ;;
     watchdog)     cmd_watchdog ;;
     ensure-core)  cmd_ensure_core ;;
+    core-owned)   owned_xray_pids | grep -Fxq -- "$2" ;;
+    core-stop)    kill_xray ;;
     go-env)       go_env ;;
     xray-path)    xray_path ;;
     lan-ip)       lan_ip ;;
-    lan)          shift; cmd_lan "$@" ;;
+    lan)          shift; edit_settings cmd_lan "$@" ;;
     edition)      cmd_edition "$2" ;;
     fw-up)        fw_up ;;
     fw-wait-up)   fw_wait_up ;;
     fw-ready)     fw_ready ;;
-    fw-ifup)      [ ! -f "$CONF/off" ] && [ ! -f "$CONF/pending" ] && xray_up && proxy_listening && { fw_ready || fw_up; } ;;
+    fw-ifup)      lock_busy && exit 0; lock && [ ! -f "$CONF/off" ] && [ ! -f "$CONF/pending" ] && xray_up && proxy_listening && { fw_ready || fw_up; } ;;
     fw-down)      fw_down ;;
     direct|proxy|skip|only|block) k=$1; shift; edit_settings cmd_list "$k" "$@" ;;
     via)          shift; edit_settings cmd_via "$@" ;;

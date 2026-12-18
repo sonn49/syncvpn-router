@@ -40,7 +40,7 @@
     <div class="grid">
       <div>
         <label for="slug">Слаг партнёрской кампании (например: master_ivan)</label>
-        <input id="slug" value="master_ivan" autocomplete="off" spellcheck="false">
+<input id="slug" placeholder="master_ivan" autocomplete="off" spellcheck="false">
       </div>
       <div>
         <label for="ip">IP роутера в LAN</label>
@@ -64,8 +64,10 @@
       <pre id="entware"></pre>
     </div>
     <div class="blk">
-      <div class="blk-h"><span class="blk-t">MikroTik RouterOS 7+ (генерация .rsc)</span><button data-copy="mikrotik">Копировать</button></div>
+      <div class="blk-h"><span class="blk-t">MikroTik RouterOS 7+ (LAN /24, нужен архив на usb1)</span><button data-copy="mikrotik">Копировать</button></div>
+<label><input id="ros720" type="checkbox" checked style="width:auto"> RouterOS 7.20+ · сеть /24, диск usb1</label>
       <pre id="mikrotik"></pre>
+      <a href="https://github.com/sonn49/syncvpn-router/blob/main/docs/mikrotik.md" target="_blank" rel="noopener">Архив для вашей архитектуры и включение маршрута</a>
     </div>
     <div class="blk">
       <div class="blk-h"><span class="blk-t">Проверка перед сдачей клиенту</span><button data-copy="doctor">Копировать</button></div>
@@ -82,38 +84,46 @@
 </div>
 <script>
 const $ = (id) => document.getElementById(id);
-function cleanSlug(v) { return (v || "").trim().replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64) || "master_ivan"; }
-function cleanIp(v) { return (v || "").trim().replace(/[^0-9.]/g, "") || "192.168.1.1"; }
 function render() {
-  const s = cleanSlug($("slug").value), ip = cleanIp($("ip").value);
+  const s = $("slug").value.trim(), ip = $("ip").value.trim();
+  const validSlug = /^(?:ref_[a-zA-Z0-9_-]{1,60}|[a-z0-9_-]{3,64})$/.test(s) && s !== "ref_";
+  const validIp = ip.split(".").length === 4 && ip.split(".").every(x => /^(0|[1-9]\d{0,2})$/.test(x) && Number(x) <= 255);
+  document.querySelectorAll("button[data-copy]").forEach(b => { b.disabled = b.dataset.copy !== "doctor" && !(validSlug && validIp); });
+  if (!validSlug || !validIp) {
+    $("urlPreview").textContent = validSlug ? "Проверьте IPv4-адрес роутера" : "Скопируйте слаг кампании из кабинета или введите ref_ и свой код";
+    for (const id of ["openwrt","entware","mikrotik","memo"]) $(id).textContent = "";
+    return;
+  }
   const link = /^ref_/.test(s) ? `https://t.me/SyncVPN_robot?start=${s}` : `https://syncvpn.net/p/${s}`;
-  $("urlPreview").textContent = "Ссылка в кнопке «Получить бесплатный тест SyncVPN» на роутере клиента: " + link;
+  $("urlPreview").textContent = link + (/^ref_/.test(s) ? " · Обычная реферальная ссылка без счётчика кампании." : " · Проверьте в кабинете, что кампания активна. Привязка возможна при первой регистрации.");
   $("openwrt").textContent = `wget -qO /tmp/syncvpn.sh https://syncvpn.net/dl/router/syncvpn.sh && sh /tmp/syncvpn.sh install --no-key --ref ${s}`;
   $("entware").textContent = `opkg update; opkg install curl && curl -fsSLo /tmp/syncvpn.sh https://syncvpn.net/dl/router/syncvpn.sh && sh /tmp/syncvpn.sh install --no-key --ref ${s}`;
-  $("mikrotik").textContent = `python3 mikrotik/generate-rsc.py --lan-ip ${ip} --dns-proxy --ref ${s} -o setup.rsc`;
+  const subnet = ip.split(".").slice(0, 3).join(".") + ".0/24";
+  $("mikrotik").textContent = `python3 mikrotik/generate-rsc.py --router-ip ${ip} --lan-subnet ${subnet} ${$("ros720").checked ? "--ros-720 " : ""}--dns-proxy --ref ${s} -o setup.rsc`;
   $("memo").textContent =
-`Ваш роутер готов к работе с YouTube, Instagram, ChatGPT и другими сервисами на всех устройствах дома (Smart TV, телефоны, ПК).
+`На роутере установлен SyncVPN. Для подключения понадобится ваша ссылка подписки.
 
-Как активировать доступ за 1 минуту:
+Как подключиться
 1. Подключите кабель интернета в порт WAN и подключитесь к Wi-Fi роутера.
 2. Откройте в браузере панель управления:
    • OpenWrt: http://${ip} → меню «Службы» → «SyncVPN»
    • Keenetic / ASUS / MikroTik: http://${ip}:8710
-3. Нажмите кнопку «Получить бесплатный тест SyncVPN» (3 дня бесплатно без привязки карты)
+3. Нажмите кнопку «Получить бесплатный тест SyncVPN» и проверьте условия пробного периода и продления в Telegram
    или откройте ссылку: ${link}
 4. Скопируйте выданную ссылку подписки, вставьте в поле в панели роутера и нажмите «Подключить».
 
-Российские банки, Госуслуги и маркетплейсы автоматически работают напрямую без замедления.`;
+Проверьте подключение с телефона по Wi-Fi. На MikroTik мастер должен включить маршрутизацию в RouterOS после проверки ключа.`;
 }
 $("slug").addEventListener("input", render);
 $("ip").addEventListener("input", render);
+$("ros720").addEventListener("change", render);
 document.querySelectorAll("button[data-copy]").forEach((b) => {
   b.addEventListener("click", () => {
     const txt = $(b.dataset.copy).textContent;
-    navigator.clipboard.writeText(txt).then(() => {
+    Promise.resolve().then(() => navigator.clipboard.writeText(txt)).then(() => {
       const old = b.textContent; b.textContent = "Скопировано"; b.classList.add("ok");
       setTimeout(() => { b.textContent = old; b.classList.remove("ok"); }, 1400);
-    });
+    }).catch(() => { b.textContent = "Выделите и скопируйте вручную"; });
   });
 });
 render();

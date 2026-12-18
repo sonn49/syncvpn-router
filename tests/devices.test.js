@@ -127,7 +127,7 @@ test('public router files contain no private keys or tokens', () => {
     walk(ROUTER_DIR);
 });
 
-test('MikroTik .rsc generator produces FastTrack fix, LAN-only UI NAT, MSS clamp, ROS 7.20+, and rejects injection', () => {
+test('MikroTik .rsc generator keeps FastTrack unchanged, LAN-only UI NAT, MSS clamp, ROS 7.20+, and rejects injection', () => {
     const setup = execFileSync(PY, [
         path.join(ROUTER_DIR, 'mikrotik/generate-rsc.py'),
         '--disk', 'usb1-part1',
@@ -137,7 +137,19 @@ test('MikroTik .rsc generator produces FastTrack fix, LAN-only UI NAT, MSS clamp
         '--dns-proxy',
         '--sub-url', 'https://sub.syncvpn.net/demo',
     ], { encoding: 'utf8' });
-    assert.match(setup, /connection-mark=no-mark/);
+    assert.match(setup, /connection-mark=no-mark action=mark-connection/);
+    assert.match(setup, /\/container add file="usb1-part1\/syncvpn\.tar"/);
+    assert.doesNotMatch(setup, /^\/container\/config set /m);
+    assert.doesNotMatch(setup, /^\/ip\/firewall\/filter set .*fasttrack/m);
+    assert.match(setup, /list=syncvpn_clients address=192\.168\.50\.0\/24 disabled=yes/);
+    for (const [file, flag] of [['setup', '--dns-proxy'], ['uninstall', '--uninstall']]) {
+        const generated = execFileSync(PY, [path.join(ROUTER_DIR, 'mikrotik/generate-rsc.py'), flag, '--ros-720'], { encoding: 'utf8' });
+        const saved = fs.readFileSync(path.join(ROUTER_DIR, 'mikrotik', file + '-mikrotik.rsc'), 'utf8');
+        assert.equal(generated.replace(/\r/g, '').trim(), saved.replace(/\r/g, '').trim());
+    }
+    const master = fs.readFileSync(path.join(ROUTER_DIR, 'tools/master-cmd.html'), 'utf8');
+    assert.match(master, /--router-ip/);
+    assert.doesNotMatch(master, /--lan-ip/);
     assert.match(setup, /change-mss new-mss=clamp-to-pmtu/);
     assert.match(setup, /in-interface-list=LAN dst-address=192\.168\.50\.1/);
     assert.match(setup, /key=REF value="master42"/);
@@ -166,7 +178,7 @@ test('MikroTik .rsc generator produces FastTrack fix, LAN-only UI NAT, MSS clamp
         '--uninstall',
     ], { encoding: 'utf8' });
     assert.match(uninstall, /\/container\/remove \[find comment="syncvpn"\]/);
-    assert.match(uninstall, /\/routing\/table remove \[find name="syncvpn"\]/);
+    assert.match(uninstall, /\/routing\/table remove \[find name="syncvpn" comment="syncvpn"\]/);
 });
 
 test('build_geoip.py handles out-of-order protobuf fields', () => {
@@ -309,6 +321,7 @@ PLATFORM=merlin; FW_BACKEND=ipt; echo tproxy > "$CONF/fw_mode"; echo br0 > "$CON
 : > "${shTmp}/ipt.log"
 iptables() {
     echo "ipt $*" >> "${shTmp}/ipt.log"
+    case "$*" in *"-d 192.168.0.0/16 -j RETURN"*) [ "$FAIL_LOCAL" != 1 ] || return 1 ;; esac
     case "$*" in
         '-t nat -S SYNCVPN_DNS') echo "-A SYNCVPN_DNS -p udp --dport 53 -j REDIRECT --to-ports $DNS_PORT" ;;
         '-t mangle -S SYNCVPN_TP') echo "-A SYNCVPN_TP -p tcp -j TPROXY --on-port $TPROXY_PORT" ;;
@@ -329,12 +342,15 @@ ip() {
 fw_up
 grep -q "TPROXY --on-port $TPROXY_PORT" "${shTmp}/ipt.log"
 grep -q -- "--dport 853 -j REJECT" "${shTmp}/ipt.log"
+grep -q -- "-d 192.168.0.0/16 -j RETURN" "${shTmp}/ipt.log"
 
 echo redirect > "$CONF/fw_mode"
 : > "${shTmp}/ipt.log"
 fw_up
 grep -q "REDIRECT --to-ports $REDIRECT_PORT" "${shTmp}/ipt.log"
 grep -q -- "--dport 443 -j REJECT" "${shTmp}/ipt.log"
+grep -q -- "-d 192.168.0.0/16 -j RETURN" "${shTmp}/ipt.log"
+if FAIL_LOCAL=1 fw_up >/dev/null 2>&1; then exit 1; fi
 
 # cron_remove keeps unrelated user cron entries
 PLATFORM=openwrt

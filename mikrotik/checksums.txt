@@ -1,0 +1,6 @@
+e4bd9119f50ae7c41658b1abd0679ae06f98bd864a2907ff33f2f2cf7081b214  Xray-linux-64.zip
+2387f55239ee7799fd67d5382e79f589c1da07a97d993e86b058f2290b8e456b  Xray-linux-arm32-v7a.zip
+1811c8f1da0c3b6dc707ebaf1c8390e987ba39859a8f0a7aadd8526157f2ec8d  Xray-linux-arm64-v8a.zip
+82001ff4e191d1de814f18a59d8fec66a8ce5cabeb107615b1eef6a9f05932a5  hev-socks5-tunnel-linux-arm32v7
+d6cf8e2de24ef699f585f75c540843b7956cec8832bc7fc4ecd28cba9e237fec  hev-socks5-tunnel-linux-arm64
+081d160c6f89df55f7b05a00a91d08fde83f94dad9e0c8d715fccd8c37f8bdee  hev-socks5-tunnel-linux-x86_64

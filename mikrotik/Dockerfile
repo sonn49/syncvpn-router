@@ -5,13 +5,14 @@ COPY src ./src
 COPY ui ./ui
 RUN python3 build.py && python3 build.py --ui /out-ui
 
-FROM alpine:3.21
+FROM alpine:3.21 AS cores
 
 ARG TARGETARCH
 ARG XRAY_VERSION=26.10.31
 ARG HEV_VERSION=2.14.0
 
-RUN apk add --no-cache ca-certificates curl jq iproute2 iptables lighttpd lighttpd-mod_cgi tzdata unzip
+RUN apk add --no-cache ca-certificates curl unzip
+COPY mikrotik/checksums.txt /tmp/checksums.txt
 
 RUN set -eu; \
     case "${TARGETARCH}" in \
@@ -21,16 +22,17 @@ RUN set -eu; \
         *) echo "Unsupported arch: ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
     BASE="https://github.com/XTLS/Xray-core/releases/download/v${XRAY_VERSION}"; \
-    curl -fsSL -o /tmp/xray.zip "${BASE}/Xray-linux-${XARCH}.zip"; \
-    curl -fsSL -o /tmp/xray.dgst "${BASE}/Xray-linux-${XARCH}.zip.dgst"; \
-    WANT=$(awk -F'= ' '/SHA2-256=/ {print $2; exit}' /tmp/xray.dgst | tr -d ' \r\n'); \
-    GOT=$(sha256sum /tmp/xray.zip | awk '{print $1}'); \
-    [ -n "$WANT" ] && [ "$WANT" = "$GOT" ]; \
-    unzip -p /tmp/xray.zip xray > /usr/local/bin/xray; \
-    chmod 755 /usr/local/bin/xray; \
-    rm -f /tmp/xray.zip /tmp/xray.dgst; \
-    curl -fsSL -o /usr/local/bin/hev-socks5-tunnel "https://github.com/heiher/hev-socks5-tunnel/releases/download/${HEV_VERSION}/hev-socks5-tunnel-${HARCH}"; \
-    chmod 755 /usr/local/bin/hev-socks5-tunnel
+    cd /tmp; \
+    X="Xray-linux-${XARCH}.zip"; H="hev-socks5-tunnel-${HARCH}"; \
+    curl --retry 2 -fsSLo "$X" "${BASE}/$X"; \
+    curl --retry 2 -fsSLo "$H" "https://github.com/heiher/hev-socks5-tunnel/releases/download/${HEV_VERSION}/$H"; \
+    for file in "$X" "$H"; do awk -v f="$file" '$2==f' checksums.txt | sha256sum -c -; done; \
+    mkdir /out; unzip -p "$X" xray > /out/xray; mv "$H" /out/hev-socks5-tunnel; chmod 755 /out/*
+
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates curl jq iproute2 iptables lighttpd tzdata \
+    && test -f /usr/lib/lighttpd/mod_cgi.so
+COPY --from=cores /out/ /usr/local/bin/
 
 COPY --from=builder /src/syncvpn.sh /usr/local/bin/syncvpn
 COPY --from=builder /out-ui/router-ui.html /usr/local/share/syncvpn-ui/index.html

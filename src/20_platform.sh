@@ -50,7 +50,7 @@ detect_platform() {
         BIN=/opt/bin/syncvpn
         RUN=/tmp/syncvpn
         DL=/opt/tmp/syncvpn
-        JOURNAL=/tmp/syncvpn-access.log
+        JOURNAL=$RUN/access.log
         CRONTAB=/opt/var/spool/cron/crontabs/root
         UI_DIR=/opt/share/syncvpn-ui
         KEENETIC_MODE=$(cat "$CONF/keenetic_mode" 2>/dev/null || :)
@@ -78,7 +78,7 @@ detect_platform() {
         BIN=/opt/bin/syncvpn
         RUN=/tmp/syncvpn
         DL=/opt/tmp/syncvpn
-        JOURNAL=/tmp/syncvpn-access.log
+        JOURNAL=$RUN/access.log
         CRONTAB=""
         UI_DIR=/opt/share/syncvpn-ui
         FW_BACKEND=ipt
@@ -90,7 +90,7 @@ detect_platform() {
         BIN=/opt/bin/syncvpn
         RUN=/tmp/syncvpn
         DL=/opt/tmp/syncvpn
-        JOURNAL=/tmp/syncvpn-access.log
+        JOURNAL=$RUN/access.log
         CRONTAB=/opt/var/spool/cron/crontabs/root
         UI_DIR=/opt/share/syncvpn-ui
         FW_BACKEND=ipt
@@ -103,7 +103,8 @@ detect_platform() {
         RUN=/tmp/syncvpn
         DL=$RUN
         JOURNAL=$RUN/access.log
-        CRONTAB=/etc/cron.d/syncvpn
+        if [ -f /etc/alpine-release ]; then CRONTAB=/etc/crontabs/root
+        else CRONTAB=/etc/cron.d/syncvpn; fi
         UI_DIR=/usr/local/share/syncvpn-ui
         if command -v nft >/dev/null 2>&1; then FW_BACKEND=nft; else FW_BACKEND=ipt; fi
         if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then INIT_SYS=systemd
@@ -113,7 +114,10 @@ detect_platform() {
         die "платформа не поддерживается (нужен OpenWrt, Keenetic, Asuswrt-Merlin, Padavan или Linux)"
     fi
 
-    mkdir -p "$CONF" "$RUN" "$DL" || die "не создать $CONF"
+    local private_dir
+    for private_dir in "$CONF" "$RUN" "$DL"; do
+        [ ! -L "$private_dir" ] && mkdir -p "$private_dir" && chmod 700 "$private_dir" || die "не удалось защитить $private_dir"
+    done
     for _p in /opt/sbin /opt/bin /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
         [ -d "$_p" ] || continue
         case ":$PATH:" in *":$_p:"*) ;; *) PATH="${PATH:+$PATH:}$_p" ;; esac
@@ -131,8 +135,8 @@ xray_path() {
     if is_xkeen_mode; then echo /opt/sbin/xray; return; fi
     if [ -f "$CONF/xray_path" ]; then cat "$CONF/xray_path"; return; fi
     case "$PLATFORM" in
-        keenetic|merlin|padavan) echo /opt/sbin/xray ;;
-        linux|mikrotik) echo /usr/local/bin/xray ;;
+        keenetic|merlin|padavan|linux) echo "$CONF/bin/xray" ;;
+        mikrotik) echo /usr/local/bin/xray ;;
         *) echo /usr/bin/xray ;;
     esac
 }
@@ -174,7 +178,7 @@ lan_ifaces() {
         linux)
             local wan
             wan=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
-            d=$(ip -4 route show 2>/dev/null | awk -v w="$wan" '$1 ~ /^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)/ && $3 != "" && $3 != w && $3 !~ /^(docker|veth|tun|lo)/ {print $3; exit}')
+            d=$(ip -4 route show 2>/dev/null | awk -v w="$wan" '$1 ~ /^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)/ && $2 == "dev" && $3 != "" && $3 != w && $3 !~ /^(docker|veth|tun|lo)/ {print $3; exit}')
             echo "${d:-br0}" ;;
         mikrotik) echo eth0 ;;
     esac
@@ -190,7 +194,7 @@ lan_ip() {
         [ -n "$ip" ] && { echo "$ip"; return 0; }
     fi
     ifs=$(lan_ifaces)
-    for i in $ifs br-lan br0 eth0; do
+    for i in $ifs; do
         ip=$(ip -4 addr show "$i" 2>/dev/null | awk '/inet / {split($2, a, "/"); print a[1]; exit}')
         [ -n "$ip" ] && { echo "$ip"; return 0; }
     done
@@ -329,15 +333,15 @@ pkg_add() {
 }
 
 pkg_cleanup() {
-    [ -n "$PKG_UPDATED" ] && [ -d /var/opkg-lists ] && rm -rf /var/opkg-lists
-    [ -n "$PKG_UPDATED" ] && [ -d /var/cache/apk ] && rm -rf /var/cache/apk/*
+    # Не очищаем общий кэш пакетов хоста.
     PKG_UPDATED=""
     return 0
 }
 
 ip_ok() {
     ip rule list >/dev/null 2>&1 || return 1
-    ip -4 route show table "$TABLE" >/dev/null 2>&1
+    # iproute2 возвращает ошибку для ещё не созданной таблицы.
+    ip -4 route show table main >/dev/null 2>&1
 }
 
 ensure_packages() {
@@ -358,6 +362,11 @@ ensure_packages() {
             [ -n "$need" ] && { say "ставлю пакеты:$need"; pkg_add $need || die "не поставились пакеты:$need"; }
             return 0 ;;
         linux)
+            ip_ok || need="$need iproute2"
+            if command -v apt-get >/dev/null 2>&1; then
+                command -v cron >/dev/null 2>&1 || need="$need cron"
+                command -v pidof >/dev/null 2>&1 || need="$need sysvinit-utils"
+            fi
             for p in curl jq; do
                 command -v "$p" >/dev/null 2>&1 || need="$need $p"
             done
@@ -398,12 +407,15 @@ lite_packages() {
     if [ "$sw" = 0 ] && [ ! -x /etc/init.d/zram ]; then need="$need zram-swap"; fi
     if [ -n "$need" ]; then
         say "лёгкий режим: ставлю$need"
-        pkg_add $need || warn "не поставилось:$need — работаю без них"
-        for p in $need; do echo "$p" >> "$CONF/added_pkgs"; done
+        if pkg_add $need; then
+            for p in $need; do echo "$p" >> "$CONF/added_pkgs"; done
+        else warn "не поставилось:$need — работаю без них"; fi
     fi
     grep -q ' loop$' /proc/devices 2>/dev/null || modprobe loop 2>/dev/null
     if [ -x /etc/init.d/zram ] && [ "$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo 2>/dev/null)" = 0 ]; then
-        /etc/init.d/zram enable 2>/dev/null; /etc/init.d/zram start >/dev/null 2>&1
+        if grep -qxF zram-swap "$CONF/added_pkgs" 2>/dev/null; then
+            /etc/init.d/zram enable 2>/dev/null; /etc/init.d/zram start >/dev/null 2>&1
+        fi
     fi
     [ "$sw" = 0 ] && [ "$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo 2>/dev/null)" != 0 ] && ev "лёгкий режим: включён zram-swap"
     return 0
@@ -473,7 +485,8 @@ try_download_xray() {
 install_xray() {
     local ed cur ced arch name dst free_kb old_kb avail_kb sz fsz was rc
     ed=$(edition)
-    cur=$(xray_version); ced=$(core_edition)
+    cur=$(xray_version || :); ced=$(core_edition || :)
+    if [ "$PLATFORM" = openwrt ] && [ "$(xray_path)" = /usr/bin/xray ] && [ ! -f "$CONF/xray_ours" ]; then cur=""; fi
     if [ -n "$cur" ] && [ "$ced" = "$ed" ] && ! version_lt "$cur" "$XRAY_VERSION"; then return 0; fi
     arch=$(detect_arch) || return 1
     if [ "$ed" = lite ]; then name="xray-lite-$XRAY_VERSION-$arch"; else name="xray-$XRAY_VERSION-$arch"; fi
@@ -493,10 +506,10 @@ install_xray() {
             warn "squashfs не подключился — ставлю ядро файлом"
         fi
     fi
-    try_download_xray "$arch" "$ed"; rc=$?
+    rc=0; try_download_xray "$arch" "$ed" || rc=$?
     if [ "$rc" -eq 2 ] && [ "$arch" = armv7 ]; then
         warn "armv7 не запустился — пробую armv5"
-        try_download_xray armv5 "$ed"; rc=$?
+        rc=0; try_download_xray armv5 "$ed" || rc=$?
     fi
     [ "$rc" -eq 0 ] || { warn "не удалось скачать или запустить ядро Xray ($arch)"; return 1; }
 
@@ -505,10 +518,12 @@ install_xray() {
             fsz=$(wc -c < "$DL/xray.new" 2>/dev/null); case "$fsz" in ''|*[!0-9]*) fsz=0 ;; esac
             sz=$((fsz / 1024 + 4096))
             if [ "${avail_kb:-0}" -le "$sz" ]; then dst=$RUN/xray
-            elif [ -e /usr/bin/xray ] && [ ! -f "$CONF/xray_ours" ]; then dst=$CONF/xray-core
+            elif [ -e /usr/bin/xray ] && [ ! -f "$CONF/xray_ours" ]; then dst=$CONF/bin/xray
             else dst=/usr/bin/xray; fi ;;
-        keenetic|merlin|padavan) dst=/opt/sbin/xray ;;
-        linux|mikrotik) dst=/usr/local/bin/xray ;;
+        keenetic|merlin|padavan|linux)
+            if is_xkeen_mode; then dst=/opt/sbin/xray
+            else dst=$CONF/bin/xray; fi ;;
+        mikrotik) dst=/usr/local/bin/xray ;;
     esac
 
     mkdir -p "$(dirname "$dst")"

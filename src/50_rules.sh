@@ -127,6 +127,8 @@ if ($lists | length) != 9 or any($lists[]; type != "array") or (.routing.rules |
 | if has("inbounds") then
     .inbounds = (
         [.inbounds[] | select((.tag | startswith("test-") | not) and .tag != "dns-in" and .tag != "redirect-in")
+         | select($fwmode != "tun" or .tag != "tproxy-in")
+         | if $fwmode == "tun" and .tag == "socks-in" then ., (.tag = "tun-in" | .port = $tun_port) else . end
          | if .tag == "tproxy-in" and $fwmode == "redirect" then
              .port = $rport
              | (if (.settings | has("network")) then .settings.network = "tcp" else .settings.allowedNetwork = "tcp" end)
@@ -170,6 +172,10 @@ apply_user_rules() {
         via_json "$3/.servers" || return 1
     } > "$RUN/lists.json" || return 1
     servers=$(test_servers "$3") || return 1
+    if [ "$fwm" = tun ]; then
+        # HEV передаёт LAN в SOCKS, отдельного TPROXY-входа в контейнере нет.
+        set -- "$1" '["tun-in"]' "$3"
+    fi
     loops=$(cat "$3"/*.json | jq -s -c '[.[] | .outbounds[]? | select(.protocol == "loopback")
         | {key: .tag, value: .settings.inboundTag}] | from_entries' 2>/dev/null) || return 1
     blk=$(jq -r '[to_entries[] | select(.value.k == "block") | .key] | .[0] // empty' "$3/.obmap" 2>/dev/null) || return 1
@@ -177,7 +183,7 @@ apply_user_rules() {
     jq -ec --slurpfile lists "$RUN/lists.json" --arg blk "$blk" \
         --argjson client "$2" --arg mode "$mode" --arg fwmode "$fwm" --argjson lite "$(lite_json)" \
         --argjson servers "$servers" --argjson loops "$loops" --arg pick "$pick" \
-        --argjson base "$SRV_PORT_BASE" --argjson api "$API_PORT" \
+        --argjson base "$SRV_PORT_BASE" --argjson api "$API_PORT" --argjson tun_port "$TUN_SOCKS_PORT" \
         --argjson metrics "$METRICS_PORT" --argjson dns_port "$DNS_PORT" --argjson rport "$REDIRECT_PORT" \
         -f "$RUN/rules.jq" "$1" > "$1.u" \
         && mv -f "$1.u" "$1" || { warn "свои правила не применились (jq)"; rm -f "$1.u"; return 1; }
@@ -300,6 +306,10 @@ user_rules_into() {
     write_rules_jq || return 1
     tags=$(client_tags "$1") && apply_user_rules "$f" "$tags" "$1" || return 1
     tune_outbounds "$1" && keenetic_multiline "$1" || return 1
+    if [ "$(core_edition)" = lite ] && jq -es 'any(.[] | .outbounds[]?; .streamSettings.network == "grpc")' "$1"/*.json >/dev/null; then
+        warn "Для gRPC нужно полное ядро Xray. Выберите full или подписку без gRPC."
+        return 1
+    fi
     if ! is_xkeen_mode && [ -f "$CONF/journal" ]; then
         jq -c --arg a "$JOURNAL" '.log.access = $a | .log.dnsLog = false' "$f" > "$f.d" && mv -f "$f.d" "$f"
     fi

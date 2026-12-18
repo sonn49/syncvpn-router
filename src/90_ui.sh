@@ -1,6 +1,7 @@
 sys_json() {
     local p rss=0 up=0 hz
-    p=$(pidof xray 2>/dev/null | awk '{print $1}')
+    if is_xkeen_mode; then p=$(pidof xray 2>/dev/null | awk '{print $1}')
+    else p=$(owned_xray_pids | head -n1); fi
     if [ -n "$p" ]; then
         rss=$(awk '/^VmRSS:/ {r = $2} /^RssFile:/ {f = $2; h = 1} END {print (h ? r - f : r)}' "/proc/$p/status" 2>/dev/null)
         hz=$(awk '{print $22}' "/proc/$p/stat" 2>/dev/null)
@@ -115,8 +116,7 @@ cmd_ui_state() {
           sys: ($sys | json(null)),
           pick: ($pick | split("\n") | .[0] // "" | chomp), pick_missing: ($pick_missing | chomp), pick_down: ($pick_down | num),
           fallback: $fallback, journal: $journal, hy2_compat: $compat, health: ($health | chomp),
-          key: (if $u == "" then "" else ($u | split("/")) as $p
-                | if ($p | length) > 3 then ($p[0:3] | join("/")) + "/…" + $u[-4:] else $u[0:12] + "…" end end),
+          key: (if $u == "" then "" elif ($u | test("^[A-Za-z0-9+.-]+://")) then ($u | split(":")[0]) + "://…" else "…" end),
           auto_now: $auto_now,
           job: {id: ($job_id | num), cmd: ($job | chomp), running: $job_running, rc: ($job_rc | num),
                 log: ($job_log | chomp | split("\n") | .[-25:] | map(ltrimstr("SyncVPN: ")) | join("\n"))}}'
@@ -190,7 +190,8 @@ cmd_ui_save() {
     local f=$1 rc
     case "$f" in
         *".."*) warn "bad path"; return 1 ;;
-        "$RUN"/ui-save*) ;;
+        "$RUN"/ui-save.*|"$RUN"/ui-save-*.txt)
+            case "${f#"$RUN"/ui-save}" in *[!a-zA-Z0-9._-]*) warn "bad path"; return 1 ;; esac ;;
         *) warn "bad path"; return 1 ;;
     esac
     [ -f "$f" ] && [ ! -L "$f" ] || { warn "нет файла $f"; return 1; }
@@ -262,6 +263,9 @@ cmd_ui_apply() {
         ev "настройки изменены в веб-панели"
     else
         copy_settings "$RUN/ui-prev" "$CONF" || warn "не удалось вернуть настройки"
+        if can_manage_devices && [ ! -f "$CONF/off" ] && [ ! -f "$CONF/pending" ] && proxy_listening; then
+            fw_up || warn "проверьте перехват после отката"
+        fi
         warn "настройки не применены, проверьте журнал"
         return 1
     fi
@@ -275,8 +279,9 @@ cmd_ui_job() {
     take_lock "$RUN/job.lock" || { echo busy; return 0; }
     if ui_job_busy; then drop_lock "$RUN/job.lock"; echo busy; return 0; fi
     id=$(($(read_int "$RUN/ui-job.id") + 1))
+    rm -f "$RUN/ui-job.rc"
+    echo "$1${2:+ $2}" > "$RUN/ui-job.cmd"; : > "$RUN/ui-job.log"
     echo "$id" > "$RUN/ui-job.id"
-    echo "$1${2:+ $2}" > "$RUN/ui-job.cmd"; rm -f "$RUN/ui-job.rc"; : > "$RUN/ui-job.log"
     ( "$BIN" "$1" $2 > "$RUN/ui-job.log" 2>&1; echo $? > "$RUN/ui-job.rc" ) </dev/null >/dev/null 2>&1 &
     echo $! > "$RUN/ui-job.pid"
     drop_lock "$RUN/job.lock"

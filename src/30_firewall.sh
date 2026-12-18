@@ -105,7 +105,7 @@ fw_mode() {
     m=$(fw_mode_set)
     [ "$m" != auto ] && { echo "$m"; return 0; }
     if [ -s "$RUN/fw_mode" ]; then cat "$RUN/fw_mode"; return 0; fi
-    if tproxy_ok && ip_ok; then
+    if ip_ok && tproxy_ok; then
         echo tproxy > "$RUN/fw_mode"
         echo tproxy
     else
@@ -195,7 +195,7 @@ route_ready() { ip -4 route show table "$TABLE" 2>/dev/null | grep -qE '^local (
 proxy_listening() {
     is_xkeen_mode && { port_open "$SOCKS_PORT"; return; }
     if [ "$PLATFORM" = mikrotik ]; then
-        port_open "$SOCKS_PORT" && port_open "$DNS_PORT" && udp_open "$DNS_PORT"
+        port_open "$SOCKS_PORT" && port_open "$TUN_SOCKS_PORT" && port_open "$DNS_PORT" && udp_open "$DNS_PORT"
         return
     fi
     if [ "$(fw_mode)" = redirect ]; then
@@ -225,9 +225,16 @@ fw_ready() {
         fi
     else
         iptables -t nat -S SYNCVPN_DNS 2>/dev/null | grep -q -- "--to-ports $DNS_PORT" || return 1
+        iptables -t filter -C INPUT -j SYNCVPN_IN 2>/dev/null || return 1
         ifs=$(lan_ifaces)
         for i in $ifs; do
             iptables -t nat -C PREROUTING -i "$i" -j SYNCVPN_DNS_SEL 2>/dev/null || return 1
+            iptables -t filter -C FORWARD -i "$i" -j SYNCVPN_FWD_SEL 2>/dev/null || return 1
+            if ipv6_active; then
+                ip6tables -t filter -C INPUT -j SYNCVPN_PORT6 2>/dev/null || return 1
+                ip6tables -t filter -C FORWARD -i "$i" -j SYNCVPN_FWD6_SEL 2>/dev/null || return 1
+                ip6tables -t filter -C INPUT -i "$i" -j SYNCVPN_IN6_SEL 2>/dev/null || return 1
+            fi
             if [ "$mode" = redirect ]; then
                 iptables -t nat -C PREROUTING -i "$i" -j SYNCVPN_TCP_SEL 2>/dev/null || return 1
             else
@@ -288,7 +295,7 @@ fw_up_nft() {
 
     if [ "$mode" = tproxy ]; then
         if ! route_ready; then
-            ip -4 route replace local 0.0.0.0/0 dev lo table "$TABLE" && route_ready ||
+            ip -4 route add local 0.0.0.0/0 dev lo table "$TABLE" && route_ready ||
                 { fw_error "нет локального маршрута в таблице $TABLE"; return 1; }
         fi
         if ! rule_ready; then
@@ -297,7 +304,7 @@ fw_up_nft() {
         fi
         local _i=0
         while [ "$_i" -lt 16 ] && ip -4 rule del fwmark "$MARK" lookup "$LEGACY_TABLE" 2>/dev/null; do _i=$((_i + 1)); done
-        ip -4 route flush table "$LEGACY_TABLE" 2>/dev/null || :
+        ip -4 route del local 0.0.0.0/0 dev lo table "$LEGACY_TABLE" 2>/dev/null || :
         pre_rule="meta nfproto ipv4 meta l4proto { tcp, udp } meta mark set $MARK tproxy ip to 127.0.0.1:$TPROXY_PORT accept"
         redir_rules=""
         quic_drop=""
@@ -305,6 +312,7 @@ fw_up_nft() {
         pre_rule=""
         redir_rules="$fib_line
         meta nfproto ipv4 ip daddr @bypass4 return
+        meta nfproto ipv4 tcp dport 853 return
         meta nfproto ipv4 meta l4proto tcp redirect to :$REDIRECT_PORT"
         quic_drop="meta nfproto ipv4 udp dport 443 $rej4_act"
     fi
@@ -339,6 +347,7 @@ table inet syncvpn {
         iifname != $ifexpr return
         $sel
         meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 return
+        meta nfproto ipv4 meta l4proto { tcp, udp } th dport 853 return
         $fib_line
         meta nfproto ipv4 ip daddr @bypass4 return
         $pre_rule
@@ -352,7 +361,7 @@ table inet syncvpn {
     }
     chain input {
         type filter hook input priority filter - 1; policy accept;
-        iifname != { $(echo "$ifs" | awk '{for(i=1;i<=NF;i++) printf "\"%s\", ", $i}')"lo" } meta l4proto { tcp, udp } th dport { $TPROXY_PORT, $DNS_PORT, $REDIRECT_PORT } drop
+        iifname != { $(echo "$ifs" | awk '{for(i=1;i<=NF;i++) printf "\"%s\", ", $i}')"lo" } meta l4proto { tcp, udp } th dport { $TPROXY_PORT, $DNS_PORT, $REDIRECT_PORT, $UI_PORT } drop
         iifname != $ifexpr return
         $sel6
         meta nfproto ipv6 meta l4proto { tcp, udp } th dport 53 $rej6_act
@@ -361,13 +370,19 @@ table inet syncvpn {
         type filter hook forward priority filter - 1; policy accept;
         iifname != $ifexpr return
         $sel
-        meta l4proto { tcp, udp } th dport 853 $dot_act
+        meta nfproto ipv4 ip daddr @bypass4 return
+        meta nfproto ipv4 meta l4proto { tcp, udp } th dport 853 $dot_act
         $quic_drop
         $sel6
+        meta nfproto ipv6 meta l4proto { tcp, udp } th dport 853 $dot_act
         meta nfproto ipv6 ip6 daddr != { fc00::/7, fe80::/10 } $rej6_act
     }
 }
 EOF
+}
+
+ipv6_active() {
+    [ -r /proc/net/if_inet6 ] && awk '$6 != "lo" {found=1} END {exit !found}' /proc/net/if_inet6
 }
 
 ipt_add_dev_match() {
@@ -375,23 +390,23 @@ ipt_add_dev_match() {
     if [ "$dm" = only ]; then
         if [ ! -s "$listf" ]; then
             iptables -t "$table" -A "$chain" -j RETURN
-            return 0
+            return
         fi
         sed 's/#.*//' "$listf" | awk '{gsub(/^[ \t]+|[ \t]+$/, ""); if ($0 != "") print}' | while read -r v; do
             case "$v" in
-                *:*) iptables -t "$table" -A "$chain" -m mac --mac-source "$v" -j "$target" 2>/dev/null || warn "iptables: не поддерживается фильтр по MAC ($v)" ;;
-                *) iptables -t "$table" -A "$chain" -s "$v" -j "$target" 2>/dev/null || : ;;
+                *:*) iptables -t "$table" -A "$chain" -m mac --mac-source "$v" -j "$target" 2>/dev/null || { warn "iptables: не поддерживается фильтр по MAC ($v)"; exit 1; } ;;
+                *) iptables -t "$table" -A "$chain" -s "$v" -j "$target" 2>/dev/null || exit 1 ;;
             esac
-        done
+        done || return 1
         iptables -t "$table" -A "$chain" -j RETURN
     else
         if [ -s "$listf" ]; then
             sed 's/#.*//' "$listf" | awk '{gsub(/^[ \t]+|[ \t]+$/, ""); if ($0 != "") print}' | while read -r v; do
                 case "$v" in
-                    *:*) iptables -t "$table" -A "$chain" -m mac --mac-source "$v" -j RETURN 2>/dev/null || warn "iptables: не поддерживается фильтр по MAC ($v)" ;;
-                    *) iptables -t "$table" -A "$chain" -s "$v" -j RETURN 2>/dev/null || : ;;
+                    *:*) iptables -t "$table" -A "$chain" -m mac --mac-source "$v" -j RETURN 2>/dev/null || { warn "iptables: не поддерживается фильтр по MAC ($v)"; exit 1; } ;;
+                    *) iptables -t "$table" -A "$chain" -s "$v" -j RETURN 2>/dev/null || exit 1 ;;
                 esac
-            done
+            done || return 1
         fi
         iptables -t "$table" -A "$chain" -j "$target"
     fi
@@ -401,22 +416,22 @@ ip6t_add_mac_match() {
     local chain=$1 dm=$2 listf=$3 target=$4 has_ip4=$5 v has_mac=0
     if [ "$dm" = only ]; then
         if [ "$has_ip4" = 1 ]; then
-            ip6tables -t filter -A "$chain" -j "$target" 2>/dev/null || :
+            ip6tables -t filter -A "$chain" -j "$target" 2>/dev/null || return 1
             return 0
         fi
         if [ -s "$listf" ]; then
             sed 's/#.*//' "$listf" | awk '{gsub(/^[ \t]+|[ \t]+$/, ""); if ($0 ~ /:/) print}' | while read -r v; do
-                ip6tables -t filter -A "$chain" -m mac --mac-source "$v" -j "$target" 2>/dev/null || :
-            done
+                ip6tables -t filter -A "$chain" -m mac --mac-source "$v" -j "$target" 2>/dev/null || exit 1
+            done || return 1
         fi
-        ip6tables -t filter -A "$chain" -j RETURN 2>/dev/null || :
+        ip6tables -t filter -A "$chain" -j RETURN 2>/dev/null || return 1
     else
         if [ -s "$listf" ]; then
             sed 's/#.*//' "$listf" | awk '{gsub(/^[ \t]+|[ \t]+$/, ""); if ($0 ~ /:/) print}' | while read -r v; do
-                ip6tables -t filter -A "$chain" -m mac --mac-source "$v" -j RETURN 2>/dev/null || :
-            done
+                ip6tables -t filter -A "$chain" -m mac --mac-source "$v" -j RETURN 2>/dev/null || exit 1
+            done || return 1 || return 1
         fi
-        ip6tables -t filter -A "$chain" -j "$target" 2>/dev/null || :
+        ip6tables -t filter -A "$chain" -j "$target" 2>/dev/null || return 1
     fi
 }
 
@@ -450,11 +465,18 @@ fw_down_ipt() {
     if command -v ip6tables >/dev/null 2>&1; then
         ipt_del_jumps ip6tables filter FORWARD 'SYNCVPN_[A-Z0-9_]+'
         ipt_del_jumps ip6tables filter INPUT 'SYNCVPN_[A-Z0-9_]+'
-        for c in SYNCVPN_FWD6_SEL SYNCVPN_FWD6 SYNCVPN_IN6_SEL SYNCVPN_IN6; do
+        for c in SYNCVPN_FWD6_SEL SYNCVPN_FWD6 SYNCVPN_IN6_SEL SYNCVPN_IN6 SYNCVPN_PORT6; do
             ip6tables -t filter -F "$c" 2>/dev/null || :
             ip6tables -t filter -X "$c" 2>/dev/null || :
         done
     fi
+}
+
+ipt_bypass_dst() {
+    local net
+    for net in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4; do
+        iptables -t "$1" -A "$2" -d "$net" -j RETURN || return 1
+    done
 }
 
 fw_up_ipt() {
@@ -467,7 +489,7 @@ fw_up_ipt() {
     fw_down_ipt
     if [ "$mode" = tproxy ]; then
         if ! route_ready; then
-            ip -4 route replace local 0.0.0.0/0 dev lo table "$TABLE" && route_ready ||
+            ip -4 route add local 0.0.0.0/0 dev lo table "$TABLE" && route_ready ||
                 { fw_error "нет локального маршрута в таблице $TABLE"; return 1; }
         fi
         if ! rule_ready; then
@@ -476,81 +498,93 @@ fw_up_ipt() {
         fi
         local _i=0
         while [ "$_i" -lt 16 ] && ip -4 rule del fwmark "$MARK" lookup "$LEGACY_TABLE" 2>/dev/null; do _i=$((_i + 1)); done
-        ip -4 route flush table "$LEGACY_TABLE" 2>/dev/null || :
-        iptables -t mangle -N SYNCVPN_TP
-        iptables -t mangle -N SYNCVPN_SEL
-        iptables -t mangle -A SYNCVPN_TP -p tcp --dport 53 -j RETURN
-        iptables -t mangle -A SYNCVPN_TP -p udp --dport 53 -j RETURN
-        ipt_bypass_dst mangle SYNCVPN_TP
+        ip -4 route del local 0.0.0.0/0 dev lo table "$LEGACY_TABLE" 2>/dev/null || :
+        iptables -t mangle -N SYNCVPN_TP || return 1
+        iptables -t mangle -N SYNCVPN_SEL || return 1
+        iptables -t mangle -A SYNCVPN_TP -p tcp --dport 53 -j RETURN || return 1
+        iptables -t mangle -A SYNCVPN_TP -p udp --dport 53 -j RETURN || return 1
+        iptables -t mangle -A SYNCVPN_TP -p tcp --dport 853 -j RETURN || return 1
+        iptables -t mangle -A SYNCVPN_TP -p udp --dport 853 -j RETURN || return 1
+        ipt_bypass_dst mangle SYNCVPN_TP || return 1
         iptables -t mangle -A SYNCVPN_TP -m addrtype --dst-type LOCAL -j RETURN 2>/dev/null || :
-        iptables -t mangle -A SYNCVPN_TP -p tcp -j TPROXY --on-port "$TPROXY_PORT" --on-ip 127.0.0.1 --tproxy-mark "$MARK"
-        iptables -t mangle -A SYNCVPN_TP -p udp -j TPROXY --on-port "$TPROXY_PORT" --on-ip 127.0.0.1 --tproxy-mark "$MARK"
-        ipt_add_dev_match mangle SYNCVPN_SEL "$dm" "$listf" SYNCVPN_TP
+        iptables -t mangle -A SYNCVPN_TP -p tcp -j TPROXY --on-port "$TPROXY_PORT" --on-ip 127.0.0.1 --tproxy-mark "$MARK" || return 1
+        iptables -t mangle -A SYNCVPN_TP -p udp -j TPROXY --on-port "$TPROXY_PORT" --on-ip 127.0.0.1 --tproxy-mark "$MARK" || return 1
+        ipt_add_dev_match mangle SYNCVPN_SEL "$dm" "$listf" SYNCVPN_TP || return 1
         for i in $ifs; do
-            iptables -t mangle -A PREROUTING -i "$i" -j SYNCVPN_SEL
+            iptables -t mangle -A PREROUTING -i "$i" -j SYNCVPN_SEL || return 1
         done
     else
-        iptables -t nat -N SYNCVPN_TCP
-        iptables -t nat -N SYNCVPN_TCP_SEL
-        iptables -t nat -A SYNCVPN_TCP -p tcp --dport 53 -j RETURN
-        ipt_bypass_dst nat SYNCVPN_TCP
+        iptables -t nat -N SYNCVPN_TCP || return 1
+        iptables -t nat -N SYNCVPN_TCP_SEL || return 1
+        iptables -t nat -A SYNCVPN_TCP -p tcp --dport 53 -j RETURN || return 1
+        iptables -t nat -A SYNCVPN_TCP -p tcp --dport 853 -j RETURN || return 1
+        ipt_bypass_dst nat SYNCVPN_TCP || return 1
         iptables -t nat -A SYNCVPN_TCP -m addrtype --dst-type LOCAL -j RETURN 2>/dev/null || :
-        iptables -t nat -A SYNCVPN_TCP -p tcp -j REDIRECT --to-ports "$REDIRECT_PORT"
-        ipt_add_dev_match nat SYNCVPN_TCP_SEL "$dm" "$listf" SYNCVPN_TCP
+        iptables -t nat -A SYNCVPN_TCP -p tcp -j REDIRECT --to-ports "$REDIRECT_PORT" || return 1
+        ipt_add_dev_match nat SYNCVPN_TCP_SEL "$dm" "$listf" SYNCVPN_TCP || return 1
         for i in $ifs; do
-            iptables -t nat -A PREROUTING -i "$i" -j SYNCVPN_TCP_SEL
+            iptables -t nat -A PREROUTING -i "$i" -j SYNCVPN_TCP_SEL || return 1
         done
     fi
 
-    iptables -t nat -N SYNCVPN_DNS
-    iptables -t nat -N SYNCVPN_DNS_SEL
-    iptables -t nat -A SYNCVPN_DNS -p udp --dport 53 -j REDIRECT --to-ports "$DNS_PORT"
-    iptables -t nat -A SYNCVPN_DNS -p tcp --dport 53 -j REDIRECT --to-ports "$DNS_PORT"
-    ipt_add_dev_match nat SYNCVPN_DNS_SEL "$dm" "$listf" SYNCVPN_DNS
+    iptables -t nat -N SYNCVPN_DNS || return 1
+    iptables -t nat -N SYNCVPN_DNS_SEL || return 1
+    iptables -t nat -A SYNCVPN_DNS -p udp --dport 53 -j REDIRECT --to-ports "$DNS_PORT" || return 1
+    iptables -t nat -A SYNCVPN_DNS -p tcp --dport 53 -j REDIRECT --to-ports "$DNS_PORT" || return 1
+    ipt_add_dev_match nat SYNCVPN_DNS_SEL "$dm" "$listf" SYNCVPN_DNS || return 1
     for i in $ifs; do
-        iptables -t nat -A PREROUTING -i "$i" -j SYNCVPN_DNS_SEL
+        iptables -t nat -A PREROUTING -i "$i" -j SYNCVPN_DNS_SEL || return 1
     done
 
-    iptables -t filter -N SYNCVPN_IN
-    iptables -t filter -A SYNCVPN_IN -i lo -j RETURN
+    iptables -t filter -N SYNCVPN_IN || return 1
+    iptables -t filter -A SYNCVPN_IN -i lo -j RETURN || return 1
     for i in $ifs; do
-        iptables -t filter -A SYNCVPN_IN -i "$i" -j RETURN
+        iptables -t filter -A SYNCVPN_IN -i "$i" -j RETURN || return 1
     done
-    for p in "$TPROXY_PORT" "$DNS_PORT" "$REDIRECT_PORT"; do
-        iptables -t filter -A SYNCVPN_IN -p tcp --dport "$p" -j DROP
-        iptables -t filter -A SYNCVPN_IN -p udp --dport "$p" -j DROP
+    for p in "$TPROXY_PORT" "$DNS_PORT" "$REDIRECT_PORT" "$UI_PORT"; do
+        iptables -t filter -A SYNCVPN_IN -p tcp --dport "$p" -j DROP || return 1
+        iptables -t filter -A SYNCVPN_IN -p udp --dport "$p" -j DROP || return 1
     done
-    iptables -t filter -I INPUT 1 -j SYNCVPN_IN
+    iptables -t filter -I INPUT 1 -j SYNCVPN_IN || return 1
 
-    iptables -t filter -N SYNCVPN_FWD
-    iptables -t filter -N SYNCVPN_FWD_SEL
+    iptables -t filter -N SYNCVPN_FWD || return 1
+    iptables -t filter -N SYNCVPN_FWD_SEL || return 1
+    ipt_bypass_dst filter SYNCVPN_FWD || return 1
     if [ "$mode" = redirect ]; then
         iptables -t filter -A SYNCVPN_FWD -p udp --dport 443 -j REJECT --reject-with icmp-port-unreachable 2>/dev/null || \
-            iptables -t filter -A SYNCVPN_FWD -p udp --dport 443 -j DROP
+            iptables -t filter -A SYNCVPN_FWD -p udp --dport 443 -j DROP || return 1
     fi
-    iptables -t filter -A SYNCVPN_FWD -p tcp --dport 853 -j REJECT 2>/dev/null || iptables -t filter -A SYNCVPN_FWD -p tcp --dport 853 -j DROP
-    iptables -t filter -A SYNCVPN_FWD -p udp --dport 853 -j REJECT 2>/dev/null || iptables -t filter -A SYNCVPN_FWD -p udp --dport 853 -j DROP
-    ipt_add_dev_match filter SYNCVPN_FWD_SEL "$dm" "$listf" SYNCVPN_FWD
+    iptables -t filter -A SYNCVPN_FWD -p tcp --dport 853 -j REJECT 2>/dev/null || iptables -t filter -A SYNCVPN_FWD -p tcp --dport 853 -j DROP || return 1
+    iptables -t filter -A SYNCVPN_FWD -p udp --dport 853 -j REJECT 2>/dev/null || iptables -t filter -A SYNCVPN_FWD -p udp --dport 853 -j DROP || return 1
+    ipt_add_dev_match filter SYNCVPN_FWD_SEL "$dm" "$listf" SYNCVPN_FWD || return 1
     for i in $ifs; do
-        iptables -t filter -I FORWARD 1 -i "$i" -j SYNCVPN_FWD_SEL
+        iptables -t filter -I FORWARD 1 -i "$i" -j SYNCVPN_FWD_SEL || return 1
     done
 
-    if command -v ip6tables >/dev/null 2>&1; then
+    if ipv6_active; then
         [ -s "$listf" ] && [ -n "$(dev_elems "$listf" ip)" ] && has_ip4=1
-        ip6tables -t filter -N SYNCVPN_FWD6 2>/dev/null || ip6tables -t filter -F SYNCVPN_FWD6
-        ip6tables -t filter -N SYNCVPN_FWD6_SEL 2>/dev/null || ip6tables -t filter -F SYNCVPN_FWD6_SEL
-        ip6tables -t filter -N SYNCVPN_IN6 2>/dev/null || ip6tables -t filter -F SYNCVPN_IN6
-        ip6tables -t filter -N SYNCVPN_IN6_SEL 2>/dev/null || ip6tables -t filter -F SYNCVPN_IN6_SEL
-        ip6tables -t filter -A SYNCVPN_FWD6 -d fc00::/7 -j RETURN
-        ip6tables -t filter -A SYNCVPN_FWD6 -d fe80::/10 -j RETURN
-        ip6tables -t filter -A SYNCVPN_FWD6 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || ip6tables -t filter -A SYNCVPN_FWD6 -j DROP
-        ip6tables -t filter -A SYNCVPN_IN6 -p udp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || ip6tables -t filter -A SYNCVPN_IN6 -p udp --dport 53 -j DROP
-        ip6tables -t filter -A SYNCVPN_IN6 -p tcp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || ip6tables -t filter -A SYNCVPN_IN6 -p tcp --dport 53 -j DROP
-        ip6t_add_mac_match SYNCVPN_FWD6_SEL "$dm" "$listf" SYNCVPN_FWD6 "$has_ip4"
-        ip6t_add_mac_match SYNCVPN_IN6_SEL "$dm" "$listf" SYNCVPN_IN6 "$has_ip4"
+        ip6tables -t filter -N SYNCVPN_FWD6 2>/dev/null || ip6tables -t filter -F SYNCVPN_FWD6 || return 1
+        ip6tables -t filter -N SYNCVPN_FWD6_SEL 2>/dev/null || ip6tables -t filter -F SYNCVPN_FWD6_SEL || return 1
+        ip6tables -t filter -N SYNCVPN_IN6 2>/dev/null || ip6tables -t filter -F SYNCVPN_IN6 || return 1
+        ip6tables -t filter -N SYNCVPN_IN6_SEL 2>/dev/null || ip6tables -t filter -F SYNCVPN_IN6_SEL || return 1
+        ip6tables -t filter -N SYNCVPN_PORT6 || return 1
+        ip6tables -t filter -A SYNCVPN_PORT6 -i lo -j RETURN || return 1
+        for i in $ifs; do ip6tables -t filter -A SYNCVPN_PORT6 -i "$i" -j RETURN || return 1; done
+        for p in "$TPROXY_PORT" "$DNS_PORT" "$REDIRECT_PORT" "$UI_PORT"; do
+            ip6tables -t filter -A SYNCVPN_PORT6 -p tcp --dport "$p" -j DROP || return 1
+            ip6tables -t filter -A SYNCVPN_PORT6 -p udp --dport "$p" -j DROP || return 1
+        done
+        ip6tables -t filter -I INPUT 1 -j SYNCVPN_PORT6 || return 1
+        ip6tables -t filter -A SYNCVPN_FWD6 -d fc00::/7 -j RETURN || return 1
+        ip6tables -t filter -A SYNCVPN_FWD6 -d fe80::/10 -j RETURN || return 1
+        ip6tables -t filter -A SYNCVPN_FWD6 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || ip6tables -t filter -A SYNCVPN_FWD6 -j DROP || return 1
+        ip6tables -t filter -A SYNCVPN_IN6 -p udp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || ip6tables -t filter -A SYNCVPN_IN6 -p udp --dport 53 -j DROP || return 1
+        ip6tables -t filter -A SYNCVPN_IN6 -p tcp --dport 53 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || ip6tables -t filter -A SYNCVPN_IN6 -p tcp --dport 53 -j DROP || return 1
+        ip6t_add_mac_match SYNCVPN_FWD6_SEL "$dm" "$listf" SYNCVPN_FWD6 "$has_ip4" || return 1
+        ip6t_add_mac_match SYNCVPN_IN6_SEL "$dm" "$listf" SYNCVPN_IN6 "$has_ip4" || return 1
         for i in $ifs; do
-            ip6tables -t filter -I FORWARD 1 -i "$i" -j SYNCVPN_FWD6_SEL 2>/dev/null || :
-            ip6tables -t filter -I INPUT 1 -i "$i" -j SYNCVPN_IN6_SEL 2>/dev/null || :
+            ip6tables -t filter -I FORWARD 1 -i "$i" -j SYNCVPN_FWD6_SEL 2>/dev/null || return 1
+            ip6tables -t filter -I INPUT 1 -i "$i" -j SYNCVPN_IN6_SEL 2>/dev/null || return 1
         done
     fi
 }
@@ -563,13 +597,20 @@ fw_up() {
         { fw_error "неверный IP, подсеть или MAC — настройки устройств не применены"; return 1; }
     mode=$(fw_mode)
     if [ "$PLATFORM" = linux ]; then
-        sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || :
-        sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1 || :
+        if [ ! -s "$RUN/sysctl.prev" ]; then
+            sysctl -n net.ipv4.ip_forward net.ipv4.conf.all.rp_filter > "$RUN/sysctl.prev" 2>/dev/null || return 1
+        fi
+        sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || return 1
+        sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1 || return 1
     fi
     if [ "$FW_BACKEND" = nft ]; then
         fw_up_nft "$mode" || return 1
     else
-        fw_up_ipt "$mode" || return 1
+        if ipv6_active && ! command -v ip6tables >/dev/null 2>&1; then
+            fw_error "для активного IPv6 нужен ip6tables"
+            return 1
+        fi
+        fw_up_ipt "$mode" || { fw_down_ipt; fw_error "не удалось установить все правила iptables"; return 1; }
     fi
     fw_ready || { fw_error "не удалось подтвердить перехват трафика ($FW_BACKEND/$mode)"; return 1; }
     w=$(hw_offload_warn)
@@ -582,7 +623,11 @@ fw_wait_up() {
     [ "$PLATFORM" = mikrotik ] && return 0
     local i=0
     while [ "$i" -lt 30 ]; do
-        proxy_listening && { fw_up; return; }
+        [ ! -f "$CONF/off" ] && [ ! -f "$CONF/pending" ] || return 0
+        if xray_up && proxy_listening; then
+            fw_ready || fw_up
+            return
+        fi
         sleep 1; i=$((i + 1))
     done
     warn "Xray не открыл порты перехвата за 30 с — перехват не включаю"
@@ -598,9 +643,16 @@ fw_down() {
     else
         fw_down_ipt
     fi
+    if [ "$PLATFORM" = linux ] && [ -s "$RUN/sysctl.prev" ]; then
+        local forward rp
+        forward=$(sed -n 1p "$RUN/sysctl.prev"); rp=$(sed -n 2p "$RUN/sysctl.prev")
+        case "$forward:$rp" in [01]:[012])
+            sysctl -w "net.ipv4.ip_forward=$forward" "net.ipv4.conf.all.rp_filter=$rp" >/dev/null 2>&1 && rm -f "$RUN/sysctl.prev" ;;
+        esac
+    fi
     for t in "$TABLE" "$LEGACY_TABLE"; do
         local _i=0
         while [ "$_i" -lt 16 ] && ip -4 rule del fwmark "$MARK" lookup "$t" 2>/dev/null; do _i=$((_i + 1)); done
-        ip -4 route flush table "$t" 2>/dev/null || :
+        ip -4 route del local 0.0.0.0/0 dev lo table "$t" 2>/dev/null || :
     done
 }

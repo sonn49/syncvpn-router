@@ -155,7 +155,7 @@ valid_source() {
 
 valid_ref() {
     [ -n "$1" ] || return 1
-    printf '%s\n' "$1" | awk 'NR == 1 && /^[A-Za-z0-9_-]{1,64}$/ { ok = 1 } END { exit !(NR == 1 && ok) }'
+    printf '%s\n' "$1" | awk 'NR == 1 && length >= 3 && length <= 64 && /^[A-Za-z0-9_-]+$/ && $0 != "ref_" { ok = 1 } END { exit !(NR == 1 && ok) }'
 }
 
 trial_url() {
@@ -226,6 +226,7 @@ ping_url() {
 
 xray_up() {
     local p
+    if ! is_xkeen_mode; then [ -n "$(owned_xray_pids)" ]; return; fi
     for p in $(pidof xray 2>/dev/null); do
         [ "$(awk '{print $3}' "/proc/$p/stat" 2>/dev/null)" != Z ] && return 0
     done
@@ -246,8 +247,8 @@ via_vpn() {
 
 fetch() {
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --retry 2 --connect-timeout 15 -m 600 -o "$2" "$1" && return 0
-        via_vpn && curl -fsSL --retry 1 --connect-timeout 15 -m 600 --socks5-hostname "127.0.0.1:$SOCKS_PORT" -o "$2" "$1"
+        curl -fsSL --retry 1 --retry-max-time 30 --connect-timeout 10 -m 75 -o "$2" "$1" && return 0
+        via_vpn && curl -fsSL --connect-timeout 10 -m 75 --socks5-hostname "127.0.0.1:$SOCKS_PORT" -o "$2" "$1"
     else
         wget -q -T 60 -O "$2" "$1"
     fi
@@ -257,7 +258,7 @@ wait_core() {
     local i=0 max=${1:-30}
     sleep 2
     while [ "$i" -lt "$max" ]; do
-        port_open "$SOCKS_PORT" && { sleep 2; return 0; }
+        xray_up && port_open "$SOCKS_PORT" && { sleep 2; xray_up && return 0; }
         sleep 1; i=$((i + 1))
     done
     return 1

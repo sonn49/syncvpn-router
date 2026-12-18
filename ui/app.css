@@ -4,10 +4,10 @@
 /*WORDMARK*/@font-face { font-family: "SV Wordmark"; font-weight: 500; font-display: block;
   src: url(data:font/woff2;base64,d09GMgABAAAAAAOkAA8AAAAABlQAAANKAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGhYbgUocMAZgP1NUQVQqAFwRCAqEPIN3ATYCJAMcCxAABCAFUAcgG/oEUZQOynMUPxKqm+OYXsklRtKaTM9YvUzrR6cIorX/rJ7dT3xIClAxsEVH7I/1sQvRk0FQibzswLp8WIN5N4uhAK5UW4LiXAD/E5fj3/wEL/76ZmPvJkhZiF0Y8MRwCwaSaBiIBkxZN/RPTcY8uT+nlZFBLypQC0hCKBcC1XobIpswacYCrdaX7Nuh1Y6YA7u0kkNRCMT2jft2qUQg5JJKoVKyRI51DihXDkVR/ELx4w3/OCq+R0mX8ZNnP9CZ32lpVwPgGVWuzOchwY3sP9S++kNdsC4rsTtP7+JTGelcWoLpsEmsMjgWMnL4A8waO4vX1jua/Vjgyf8JEQLS0PQPusmEUCnQSqCTdHjzlgORIwmIyvgXJGRoJRNoJTcF9Sol5dbbZY/9DjlahL65uLN/355dO8T+Ssw9swGhAtSjGo+ISkAOCMnOTd3KWyobGwdWNuW7v7r+qrr1m2+iplSqafv664W4B99QWtjOENqXSz1X4xem6my9VoB+dsCeVgr6qbXT2f3lpfe+M+vk9YNc8QY+XROUdsu2R831F/maqPlgZGDg7betFDe6W2iLN5wC2sJNnHMYPhmX2ujJxBy6UeMznaj80vPX14GR+IijZ6xreFaPVWjiqHtgU3BIYOMokBjaYx2eiXUbOwi3tjfyVFUDTYw7Gk41cgi3W4HITcfk99FjJVWnPjm2FkV+luklPdw8XXRd1ZUBo3RsCFCWZwexNh1bSWhJjhlL36eE+jdWu3n5V7q7NIaGOA2n+ntXugU0Doboq4Iu6jo6furWIJVqDQBNaPqjVQHIzKKVc1CbZkLyiH5AhNZk2C/INHBxFUvYKg7IFHQkOktH21XTCvBpVgsN79ILDAqZNHR0YpvaOAiEjOH6FlwYOkVT3QXSB87fvi2STXdIpuuQhyXTEH5p8SjA1lb79PwQLPB9h9wcAoW4u/9W64+0VuCUQDw/GHN5nmI1ecR/lVn2G3w7+lI9/Nr14aeyAkzv0xSUSyA48K2zucrk6f1xKRX6g8xMv+qe/tcr62Z0+lTH9Iuy9IcqgQoDZSDErkxvmcirJPUQQuRq1QOVX6mDeTba7KAd1tpnsY222myLA2baaIOtDtopA4pbBjMAAAA=) format("woff2"); }/*/WORDMARK*/
 .svpn {
-  --bg: #f4f5f7; --card: #fff; --card2: #f7f8fa; --text: #1b1d21; --muted: #6b7280; --line: #e5e7eb;
+  --bg: #f4f5f7; --card: #fff; --card2: #f7f8fa; --text: #1b1d21; --muted: #5b6270; --line: #e5e7eb;
   --accent: #e35d38; --accent-ink: #b83d1a; --accent-bg: rgba(227,93,56,.09); --on: #fff;
-  --ok: #16a34a; --ok-bg: rgba(22,163,74,.11); --warn: #c27803; --warn-bg: rgba(217,119,6,.12);
-  --bad: #dc2626; --bad-bg: rgba(220,38,38,.1); --field: #fff; --shadow: 0 1px 2px rgba(16,24,40,.05);
+  --ok: #107337; --ok-bg: rgba(22,163,74,.11); --warn: #895000; --warn-bg: rgba(217,119,6,.12);
+  --bad: #b91c1c; --bad-bg: rgba(220,38,38,.1); --field: #fff; --shadow: 0 1px 2px rgba(16,24,40,.05);
   color: var(--text); font: 14.5px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
   -webkit-font-smoothing: antialiased; text-align: left;
 }
@@ -147,7 +147,7 @@
 .svpn .srv .chk svg { width: 15px; height: 15px; }
 .svpn .srv.auto { grid-column: 1 / -1; }
 .svpn .pool { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
-.svpn .pool span { font-size: 12px; padding: 2px 8px; border-radius: 20px; background: var(--card2); color: var(--muted); white-space: nowrap; }
+.svpn .pool span { max-width: 100%; overflow-wrap: anywhere; font-size: 12px; padding: 2px 8px; border-radius: 20px; background: var(--card2); color: var(--muted); white-space: normal; }
 .svpn .pool span.cur { background: var(--ok-bg); color: var(--ok); font-weight: 600; }
 .svpn .pool span.dead { text-decoration: line-through; opacity: .7; }
 .svpn .flag { font-size: 17px; line-height: 1; flex: none; }
@@ -260,3 +260,7 @@
 @media (max-width: 480px) {
   .svpn .onboard .btn, .svpn .dev-add .btn { width: 100%; justify-content: center; }
 }
+
+.svpn .dev .grow, .svpn .banner, .svpn .ev, .svpn .sub1, .svpn .sub2, .svpn .kv dd { overflow-wrap: anywhere; min-width: 0; }
+.svpn [role="button"]:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 3px; }
+.svpn[data-theme="dark"] .btn.go { color: #121315; }

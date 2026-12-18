@@ -1,66 +1,48 @@
-# VPN на MikroTik RouterOS 7+ (контейнер Xray + hev-socks5-tunnel)
+# MikroTik RouterOS 7 и контейнер SyncVPN
 
-Поддерживаются все устройства MikroTik на **RouterOS 7+** с поддержкой пакетов `container` (**ARM64, ARM, x86/CHR**): hAP ax2, hAP ax3, hAP ac3, RB5009, L009, Chateau, CRS, CCR, x86/CHR.
+Это предварительная сборка для ARM64, ARMv7 и amd64. Нужны пакет `container`, возможность создать `tun0`, свободное место на отдельном диске и списки интерфейсов `LAN` и `WAN`. Совместимость с конкретной моделью проверьте на одном устройстве. Сохраните экспорт конфигурации и оставьте доступ через WinBox.
 
-## Архитектура
+## Подготовка
 
-Один лёгкий Alpine-контейнер (`router/mikrotik/Dockerfile`, ~35 МБ) объединяет:
-- ядро **Xray** (`VLESS Reality`, `Hysteria2`, `Trojan`, `Shadowsocks`, `VMess` и нативную подписку SyncVPN);
-- **hev-socks5-tunnel** (`tun0`, безопасный MTU `1400` под PPPoE/L2TP, TCP + UDP);
-- встроенный DNS-прокси (`:53`) без утечек;
-- нашу единую **веб-панель** (`:8710`), доступную прямо по IP роутера (`http://192.168.88.1:8710`).
+1. Установите пакет `container` для вашей версии RouterOS. [Инструкция MikroTik](https://manual.mikrotik.com/docs/containers/) описывает включение режима контейнеров и физическое подтверждение.
+2. Выполните `/system/resource/print`. На [странице выпусков](https://github.com/sonn49/syncvpn-router/releases) выберите `syncvpn-arm64.tar`, `syncvpn-armv7.tar` или `syncvpn-amd64.tar` под ваш процессор. Сверьте SHA-256 с `SHA256SUMS` того же выпуска. Загрузите файл на диск ext4 под именем `usb1/syncvpn.tar`.
+3. Проверьте параметры. Готовые [установка](../mikrotik/setup-mikrotik.rsc) и [удаление](../mikrotik/uninstall-mikrotik.rsc) рассчитаны на RouterOS 7.20+, диск `usb1`, LAN `192.168.88.0/24`, шлюз `192.168.88.1` и отдельную свободную подсеть `172.17.20.0/24`. Имена `syncvpn-*` и комментарии `syncvpn` должны быть свободны. Не импортируйте поверх действующей маршрутизации без проверки.
 
-Скрипт `.rsc` для RouterOS сразу решает все типовые проблемы MikroTik:
-- добавляет `connection-mark=no-mark` в правило **FastTrack** (иначе FastTrack обходит mangle и трафик не попадает в туннель);
-- включает **TCP MSS clamping** (`clamp-to-pmtu`) для провайдеров на PPPoE/L2TP;
-- управляет списком устройств через `address-list=syncvpn_clients`.
+## Генерация и запуск
 
-## Шаг 1. Включить контейнеры на MikroTik
+Из корня открытого репозитория выполните команды. Для старого синтаксиса RouterOS до 7.20 уберите `--ros-720` из обеих команд. Для собственного образа укажите `--image owner/image:tag` и предварительно настройте реестр RouterOS.
 
-1. Установите дополнительный пакет **`container`** для вашей версии RouterOS (из *Extra packages* на сайте MikroTik) и перезагрузите роутер.
-2. Включите режим контейнеров в терминале (роутер попросит нажать кнопку Reset на корпусе или переподключить питание):
-   ```mikrotik
-   /system/device-mode/update container=yes
-   ```
-3. Подключите USB-флешку или NVMe (`ext4`) — не размещайте root-dir контейнера на встроенной NAND-памяти.
-
-## Шаг 2. Сгенерировать и применить `.rsc`
-
-Вы можете использовать готовый [setup-mikrotik.rsc](../mikrotik/setup-mikrotik.rsc) или сгенерировать скрипт под свою подсеть, диск и ключ:
-
-```bash
-python3 mikrotik/generate-rsc.py \
-  --disk usb1 \
-  --lan-subnet 192.168.88.0/24 \
-  --router-ip 192.168.88.1 \
-  --dns-proxy \
-  --sub-url 'ВАША_ССЫЛКА_ИЛИ_КЛЮЧ' \
-  -o my-mikrotik.rsc
+```sh
+python3 mikrotik/generate-rsc.py --ros-720 --disk usb1 --router-ip 192.168.88.1 --lan-subnet 192.168.88.0/24 --dns-proxy -o setup.rsc
+python3 mikrotik/generate-rsc.py --ros-720 --uninstall -o uninstall.rsc
 ```
 
-> На **RouterOS 7.20+** добавьте флаг `--ros-720` (использует новый синтаксис `list=` / `envlists=` для `/container/envs`).
+Импортируйте `setup.rsc`. После распаковки образа выполните `/container/start [find comment="syncvpn"]`. Откройте `http://192.168.88.1:8710` в доверенной LAN, введите ключ, дождитесь запуска Xray и TUN. Проверьте выход через VPN в настройках. Встроенный HTTP-интерфейс работает без пароля. Закройте доступ из гостевых и внешних сетей к панели и к подсети контейнера.
 
-Вставьте содержимое `.rsc` в терминал RouterOS (WinBox → New Terminal). После скачивания образа запустите контейнер:
+## Включение клиентов
 
-```mikrotik
-/container/start [find comment="syncvpn"]
+Сначала запись для всей подсети выключена. Проверьте порядок mangle, NAT и фильтров. Существующий FastTrack должен исключать соединения с меткой `syncvpn_conn`, например через условие `connection-mark=no-mark` на обычном правиле FastTrack. Импорт сохраняет существующие правила ускорения. Скрипт добавляет MSS clamping и, с `--dns-proxy`, перенаправление IPv4 DNS на порт 53 и фильтры порта 853. IPv6 на RouterOS управляется отдельно и может обойти туннель.
+
+Для проверки одного устройства добавьте его адрес. Откройте новые соединения с клиента и проверьте IP, DNS, IPv6 и доступ к локальным ресурсам после перезагрузки.
+
+```routeros
+/ip/firewall/address-list add list=syncvpn_clients address=192.168.88.50 comment="syncvpn"
 ```
 
-## Шаг 3. Управление
+Для включения всей подсети после проверки выполните следующую команду.
 
-- Откройте веб-панель: `http://192.168.88.1:8710` (если `--sub-url` не указывали — добавьте ключ прямо в браузере).
-- Чтобы пустить через VPN **только отдельные устройства** (например, Smart TV `192.168.88.50`), замените `syncvpn_clients`:
-  ```mikrotik
-  /ip/firewall/address-list remove [find list=syncvpn_clients]
-  /ip/firewall/address-list add list=syncvpn_clients address=192.168.88.50 comment="syncvpn"
-  ```
-- Удаление всех правил и контейнера: [uninstall-mikrotik.rsc](../mikrotik/uninstall-mikrotik.rsc).
-
-## Сборка собственного multi-arch образа
-
-```bash
-docker buildx build --platform linux/arm64,linux/arm/v7,linux/amd64 \
-  -f router/mikrotik/Dockerfile -t ghcr.io/<org>/router-mikrotik:latest router/ --push
+```routeros
+/ip/firewall/address-list enable [find list="syncvpn_clients" comment="syncvpn"]
 ```
 
-[Получить бесплатный тест SyncVPN →](https://t.me/SyncVPN_robot?start=s_router__m_docs)
+## Отключение и удаление
+
+При остановке контейнера включённые клиенты могут потерять интернет. Сначала отключите перенаправление в RouterOS и убедитесь, что для списка не осталось добавленных вручную активных адресов.
+
+```routeros
+/ip/firewall/address-list disable [find list="syncvpn_clients" comment="syncvpn"]
+```
+
+Импортируйте свой `uninstall.rsc`. Проверьте оставшиеся файлы на диске и при необходимости верните свои настройки FastTrack. Ключ может остаться в каталоге контейнера или в экспортированной конфигурации при использовании `--sub-url`.
+
+[Пробный доступ SyncVPN в Telegram](https://t.me/SyncVPN_robot?start=s_router__m_docs)

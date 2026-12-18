@@ -222,6 +222,7 @@ function baseDomain(host) {
 function mount(root, io) {
   if (typeof root._syncvpnDestroy === "function") root._syncvpnDestroy();
   let destroyed = false;
+  let onboardKey = "", replacementKey = "";
   let S = null, tab = ls("tab") || "servers", waiting = null, firstPing = true, pollT = null, logT = null, pollSeq = 0, netErr = "";
   let rules = null, rulesSaved = "", devs = null, devsSaved = "", logData = null, logFilter = "", logKind = "all";
   let lastOut = null, lastAt = 0, hist = [], speed = { up: 0, down: 0, dup: 0, ddown: 0 };
@@ -276,11 +277,19 @@ function mount(root, io) {
       lastOut = sum; lastAt = nowMs;
     }
     S = st;
-    if (waiting && !st.job.running && st.job.rc !== null && (st.job.cmd || "").split(" ")[0] === waiting.cmd
-        && (!waiting.id || st.job.id === waiting.id)) finishJob();
+    if (st.source_kind === "pending" && tab !== "settings") tab = "servers";
+    if (waiting && waiting.id !== null) {
+      const match = st.job.id === waiting.id && (st.job.cmd || "").split(" ")[0] === waiting.cmd;
+      if (match && !st.job.running && st.job.rc != null) finishJob();
+      else if (st.job.id > waiting.id || nowMs - waiting.at > 180000) {
+        waiting = null; busyServer = null; pingOne = null;
+        toast("Нет результата операции. Проверьте состояние роутера перед повтором.", "bad");
+        render();
+      }
+    }
     if (rules === null || (rules && !rulesDirty() && rulesSaved !== rulesKey(fromState()))) resetRules();
     if (devs === null || (devs && !devsDirty() && devsSaved !== devsKey(devsFromState()))) resetDevs();
-    if (firstPing && st.running && !st.off && (st.servers || []).length && !st.job.running) {
+    if (firstPing && !waiting && st.source_kind !== "pending" && st.running && !st.off && (st.servers || []).length && !st.job.running) {
       firstPing = false;
       if (!st.ping || !st.ping.at || st.now - st.ping.at > 1800 || (st.updated && st.ping.at < st.updated)) runJob("ping", "", { silent: true });
     }
@@ -291,41 +300,52 @@ function mount(root, io) {
     const lines = (j.log || "").trim().split("\n").filter(Boolean);
     if (j.rc === 0) { if (!w.silent) toast(w.done || DONE[w.cmd] || "Готово", "ok"); }
     else toast((w.label || "Не получилось") + ": " + (lines[lines.length - 1] || "ошибка"), "bad");
-    if (w.cmd === "ui-apply" || w.cmd === "ui-key") { rules = null; devs = null; }
+    if (j.rc === 0) {
+      if (w.rulesKey != null) rulesSaved = w.rulesKey;
+      if (w.devsKey != null) devsSaved = w.devsKey;
+      if (w.cmd === "ui-key") { keyForm = false; onboardKey = replacementKey = ""; }
+    }
+    if (w.rulesKey != null || w.devsKey != null || w.cmd === "ui-key") render();
     if (w.then) w.then(j.rc);
   }
   // После смены сервера, включения и перезапуска — сразу проверить выход, чтобы «Выход: …» не показывал прошлый сервер.
   function recheck(rc) { if (rc === 0) setTimeout(() => runJob("check", "", { silent: true }), 400); }
   function runJob(cmd, arg, opt) {
-    if (S && S.job.running) { toast("Роутер ещё занят предыдущим действием — секунду", "bad"); return Promise.resolve(false); }
+    if (waiting || (S && S.job.running)) { toast("Роутер ещё занят предыдущим действием — секунду", "bad"); return Promise.resolve(false); }
     clearTimeout(pollT); pollSeq++;
-    waiting = Object.assign({ cmd: cmd, id: null }, opt || {});
+    waiting = Object.assign({ cmd: cmd, id: null, at: Date.now() }, opt || {});
     render();
     return io.job(cmd, arg || "").then((r) => {
       const res = (r && r.result) || "";
-      if (/busy/.test(res)) { waiting = null; toast("Роутер ещё занят предыдущим действием — секунду", "bad"); refresh(); return false; }
+      if (/busy/.test(res)) { waiting = null; busyServer = pingOne = null; render(); toast("Роутер ещё занят предыдущим действием — секунду", "bad"); refresh(); return false; }
       const m = /started\s+(\d+)/.exec(res);
-      if (m) waiting.id = Number(m[1]);
+      if (!m) throw new Error("Роутер не подтвердил запуск");
+      waiting.id = Number(m[1]);
       return refresh().then(() => true);
-    }).catch((e) => { waiting = null; toast("Не получилось: " + e.message, "bad"); refresh(); return false; });
+    }).catch((e) => { waiting = null; busyServer = pingOne = null; render(); toast("Не получилось: " + e.message, "bad"); refresh(); return false; });
   }
   function save(text, opt) {
+    if (waiting || S.job.running) { toast("Роутер занят, дождитесь результата", "bad"); return Promise.resolve(false); }
     clearTimeout(pollT); pollSeq++;
-    waiting = Object.assign({ cmd: "ui-apply", id: null }, opt || {});
+    waiting = Object.assign({ cmd: "ui-apply", id: null, at: Date.now() }, opt || {});
     render();
     return io.save(text).then((r) => {
       const res = (r && r.result) || "";
       let ok = false;
-      if (/unchanged/.test(res)) { waiting = null; ok = true; if (!(opt && opt.quietSame)) toast("Без изменений"); }
-      else if (/busy/.test(res)) { waiting = null; toast("Роутер ещё занят предыдущим действием — секунду", "bad"); }
+      if (/^unchanged\s*$/.test(res)) {
+        if (waiting.rulesKey != null) rulesSaved = waiting.rulesKey;
+        if (waiting.devsKey != null) devsSaved = waiting.devsKey;
+        waiting = null; ok = true; if (!(opt && opt.quietSame)) toast("Без изменений"); }
+      else if (/busy/.test(res)) { waiting = null; busyServer = pingOne = null; render(); toast("Роутер ещё занят предыдущим действием — секунду", "bad"); }
       else if (/started/.test(res)) {
         ok = true;
         const m = /started\s+(\d+)/.exec(res);
-        if (m) waiting.id = Number(m[1]);
+        if (!m) throw new Error("Роутер не подтвердил запуск");
+        waiting.id = Number(m[1]);
         if (!(opt && opt.cmd) && /^key=/m.test(text)) waiting.cmd = "ui-key";
-      } else { waiting = null; toast("Не сохранилось: " + (res.split("\n").pop() || "ошибка"), "bad"); }
+      } else { waiting = null; busyServer = pingOne = null; render(); toast("Не сохранилось: " + (res.split("\n").pop() || "ошибка"), "bad"); }
       return refresh().then(() => ok);
-    }).catch((e) => { waiting = null; toast("Не сохранилось: " + e.message, "bad"); render(); refresh(); return false; });
+    }).catch((e) => { waiting = null; busyServer = pingOne = null; render(); toast("Не сохранилось: " + e.message, "bad"); render(); refresh(); return false; });
   }
 
   // ─── Справочники ───
@@ -379,12 +399,12 @@ function mount(root, io) {
   }
   function hero() {
     if (S.source_kind === "pending") {
-      const busy = !!(S.job && S.job.running), trial = safeHref(S.trial_url);
+      const busy = !!waiting || !!(S.job && S.job.running), trial = safeHref(S.trial_url);
       return el("div", { class: "card hero-card onboard" },
         el("div", { class: "title", text: "Подключите VPN на роутере" }),
         el("div", { class: "muted", text: "Вставьте ссылку подписки или любой ключ (VLESS, Hysteria2, Trojan, Shadowsocks, VMess). Все функции — Автовыбор, Hysteria2 и обход LTE — проверены и гарантированно работают с SyncVPN." }),
         el("div", { class: "row" },
-          el("input", { class: "inp grow", id: "svpn-onboard-key", placeholder: "https://… или vless:// / hy2:// / trojan:// / ss://", autocomplete: "off", disabled: busy }),
+          el("input", { class: "inp grow", id: "svpn-onboard-key", value: onboardKey, oninput: (e) => { onboardKey = e.target.value; }, placeholder: "https://… или vless:// / hy2:// / trojan:// / ss://", autocomplete: "off", disabled: busy }),
           el("button", { class: "btn accent", disabled: busy, onclick: () => {
             const url = (view.querySelector("#svpn-onboard-key").value || "").trim();
             if (!validSource(url)) { toast("Нужна ссылка подписки https://… или ключ vless://, hy2://, trojan://, ss://, vmess://", "bad"); return; }
@@ -392,20 +412,20 @@ function mount(root, io) {
           } }, busy ? el("span", { class: "spin" }) : null, "Подключить")),
         trial ? el("div", { class: "row trial-row" },
           el("a", { class: "btn", href: trial, target: "_blank", rel: "noopener noreferrer", text: "Получить бесплатный тест SyncVPN" }),
-          el("span", { class: "muted small", text: "Активация в Telegram за 1 минуту" })) : null);
+          el("span", { class: "muted small", text: "Условия теста и продления указаны в Telegram" })) : null);
     }
     const bypass = S.intercept === false;
     const empty = canDevices(S) && S.devmode === "only" && !(S.only || "").split("\n").some((x) => validDevice(x.trim()));
     const on = S.running && !S.off && !bypass, jobOn = S.job.running && /^(on|off|restart)$/.test((S.job.cmd || "").split(" ")[0]);
-    const pw = el("button", { class: "power " + (S.off ? "" : (!S.running || bypass || S.health === "fail") ? "bad" : "on"), html: I.power, disabled: !!jobOn,
-      title: S.off ? "Включить VPN" : "Выключить VPN",
+    const pw = el("button", { class: "power " + (S.off ? "" : (!S.running || bypass || S.health === "fail") ? "bad" : "on"), html: I.power, disabled: S.platform === "mikrotik" || !!waiting || !!jobOn,
+      title: S.platform === "mikrotik" ? "Управление маршрутом в RouterOS" : S.off ? "Включить VPN" : "Выключить VPN",
       onclick: () => {
         if (S.off) runJob("on", "", { label: "Не включился" });
         else if (confirm("Выключить VPN? Весь интернет дома пойдёт напрямую — и после перезагрузки роутера тоже, пока не включите здесь же.")) runJob("off", "");
       } });
     let state, s1, s2 = null;
     if (S.off) { state = "VPN выключен"; s1 = el("div", { class: "sub1 muted", text: "Весь интернет идёт напрямую. Нажмите кнопку, чтобы включить." }); }
-    else if (!S.running) { state = el("span", { style: "color:var(--bad)", text: "VPN не запущен" }); s1 = el("div", { class: "sub1 muted", text: "Роутер поднимет его сам за пару минут; можно нажать «Перезапустить» в настройках." }); }
+    else if (!S.running) { state = el("span", { style: "color:var(--bad)", text: "VPN не запущен" }); s1 = el("div", { class: "sub1 muted", text: "Проверьте диагностику или нажмите «Перезапустить» в настройках." }); }
     else {
       state = bypass ? "Перехват трафика не работает" : empty ? "Для VPN не выбраны устройства"
         : S.health === "fail" ? "VPN не отвечает" : S.health === "ok" ? "VPN работает" : "VPN запущен";
@@ -459,11 +479,12 @@ function mount(root, io) {
     if (S.notice) out.push(el("div", { class: "banner bad" }, el("div", {}, el("b", { text: "Сообщение сервера: " }), S.notice)));
     if (S.clock_ok === false) out.push(el("div", { class: "banner bad" }, el("div", {}, el("b", { text: "Системное время роутера сбито" }),
       " — TLS и VPN не будут работать, пока часы не синхронизируются по NTP.")));
+    if (S.platform === "mikrotik") out.push(el("div", { class: "banner info", text: "Состояние относится к контейнеру. После проверки VPN включите нужные адреса в syncvpn_clients. Перед остановкой отключите их в RouterOS." }));
     if (S.offload_warn) out.push(el("div", { class: "banner warn" }, el("div", {}, el("b", { text: "Аппаратное ускорение: " }), S.offload_warn)));
     else if (S.flow_offloading) out.push(el("div", { class: "banner warn" }, el("div", {}, el("b", { text: "Включён Flow Offloading" }),
       " — он может мешать прозрачному прокси (TPROXY) или пускать часть трафика мимо VPN. Выключите его в настройках межсетевого экрана.")));
     if (S.fw_mode === "redirect" && !S.off && S.source_kind !== "pending") out.push(el("div", { class: "banner info" }, el("div", {}, el("b", { text: "Режим совместимости REDIRECT: " }),
-      "в ядре прошивки нет TPROXY, поэтому активен перехват TCP + DNS (QUIC UDP/443 автоматически переводится на TCP).")));
+      "перехватываются TCP и DNS. UDP/443 блокируется, приложения могут перейти на TCP. Другие UDP-соединения могут идти напрямую.")));
     if (S.pick_down && S.pick) out.push(el("div", { class: "banner warn" }, el("div", {}, el("b", { text: "«" + S.pick + "» не отвечает" }),
       " с " + clock(S.pick_down) + " — пока работает «Автовыбор». Вернусь на него сам, как только он оживёт.")));
     if (S.pick_missing) out.push(el("div", { class: "banner warn" }, el("div", {}, "Выбранного сервера «" + S.pick_missing + "» больше нет в подписке — работает «Автовыбор».")));
@@ -477,7 +498,7 @@ function mount(root, io) {
     return el("div", { class: "banners-wrap" }, out);
   }
   function tabsBar() {
-    return el("div", { class: "tabs" }, TABS.map((t) => el("button", { class: "tab" + (tab === t[0] ? " on" : ""), onclick: () => { tab = t[0]; ls("tab", tab); render(); if (tab === "journal") loadLog(); } },
+    return el("div", { class: "tabs" }, TABS.filter((t) => S.source_kind !== "pending" || ["servers", "settings"].includes(t[0])).map((t) => el("button", { class: "tab" + (tab === t[0] ? " on" : ""), onclick: () => { tab = t[0]; ls("tab", tab); render(); if (tab === "journal") loadLog(); } },
       t[1], t[0] === "servers" ? el("span", { class: "cnt", text: servers().length || "" }) : t[0] === "rules" && rulesDirty() ? el("span", { class: "cnt", text: "●" }) : null)));
   }
   function body() {
@@ -511,7 +532,7 @@ function mount(root, io) {
     const lte = sorted(list.filter((s) => s.lte));
     const out = [tb, el("div", { class: "grid" }, cards)];
     if (lte.length) {
-      out.push(el("div", { class: "grp", onclick: () => { lteOpen = !lteOpen; ls("lte", lteOpen ? "1" : "0"); render(); } },
+      out.push(el("div", { role: "button", tabindex: "0", onkeydown: activateCard, class: "grp", onclick: () => { lteOpen = !lteOpen; ls("lte", lteOpen ? "1" : "0"); render(); } },
         el("b", { text: (lteOpen ? "▾ " : "▸ ") + "Обход LTE (" + lte.length + ")" }), "— для роутера с SIM-картой, когда оператор пускает только к разрешённым сайтам"));
       if (lteOpen || lte.some((s) => s.name === pick)) out.push(el("div", { class: "grid" }, lte.map((s) => srvCard(s, pick === s.name && !S.pick_down, ping))));
     }
@@ -526,7 +547,7 @@ function mount(root, io) {
     const busy = pingOne === tag && waiting;
     const has = ms !== undefined && ping.at;
     const b = el("button", { class: "ms " + (has ? msClass(ms) : ""), title: has && cold != null ? "Первое подключение: " + cold + " мс. Нажмите — проверить ещё раз" : "Нажмите — проверить",
-      onclick: (e) => { e.stopPropagation(); if (S.job.running) return; pingOne = tag; runJob("ping", tag, { silent: true }); } },
+      onclick: (e) => { e.stopPropagation(); if (waiting || S.job.running) return; pingOne = tag; runJob("ping", tag, { silent: true }); } },
       busy ? el("span", { class: "spin" }) : has ? (ms == null ? "нет ответа" : ms + " мс") : "—");
     return b;
   }
@@ -541,17 +562,22 @@ function mount(root, io) {
         flagEl(p[0]), " ", p[1] || nm));
     });
     if (!chips.length) (S.pool || []).forEach((p) => { const nm = hostName(p.slice(p.indexOf(":") + 1)); if (!seen.has(nm)) { seen.add(nm); chips.push(el("span", {}, nameEl(nm))); } });
-    return el("div", { class: "srv auto" + (sel ? " sel" : "") + (busyServer === "" ? " busy" : ""), onclick: () => choose("") },
+    return el("div", { role: "button", tabindex: "0", onkeydown: activateCard, class: "srv auto" + (sel ? " sel" : "") + (busyServer === "" ? " busy" : ""), onclick: () => choose("") },
       sel ? el("span", { class: "chk", html: I.check }) : null,
       el("div", { class: "nm" }, icon("bolt"), el("span", { text: "Автовыбор" }), el("span", { class: "muted small", style: "font-weight:400", text: "· рекомендуем" })),
       el("div", { class: "ft" }, el("span", { class: "pr", text: S.auto_now ? "Сейчас: " + S.auto_now : "Сам берёт самый быстрый из этих и переключается, если тот перестал отвечать" }),
         msBadge(ping.auto, ping.auto_cold, "auto")),
       chips.length ? el("div", { class: "pool" }, chips) : null);
   }
+  function activateCard(e) {
+    if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault(); e.currentTarget.click();
+    }
+  }
   function srvCard(s, sel, ping) {
     // Лёгкий режим: вход замера есть только у выбранного сервера (даже «упавшего»); у остальных — замер ядра, если сервер в «Автовыборе».
     const own = S.edition !== "lite" || (S.pick === s.name && !S.pick_missing);
-    return el("div", { class: "srv" + (sel ? " sel" : "") + (busyServer === s.name ? " busy" : ""), title: s.host, onclick: () => choose(s.name) },
+    return el("div", { role: "button", tabindex: "0", onkeydown: activateCard, class: "srv" + (sel ? " sel" : "") + (busyServer === s.name ? " busy" : ""), title: s.host, onclick: () => choose(s.name) },
       sel ? el("span", { class: "chk", html: I.check }) : null,
       el("div", { class: "nm" }, nameEl(s.name)),
       el("div", { class: "ft" }, el("span", { class: "pr", text: PROTO[s.proto] || s.proto || "" }),
@@ -574,7 +600,7 @@ function mount(root, io) {
   function choose(name) {
     const cur = S.pick || "";
     if (name === cur && !(name && S.pick_down)) return;
-    if (S.job.running) { toast("Роутер ещё занят предыдущим действием — секунду", "bad"); return; }
+    if (waiting || S.job.running) { toast("Роутер ещё занят предыдущим действием — секунду", "bad"); return; }
     busyServer = name;
     save("server=" + name + "\n", { done: name ? "Сервер: " + name : "Автовыбор включён", label: "Не переключилось", quietSame: true, then: recheck })
       .then(() => { if (!waiting) busyServer = null; render(); });
@@ -597,12 +623,7 @@ function mount(root, io) {
       toast("В разделе «Через конкретный сервер» укажите и сайт, и сервер (или уберите неполную строку)", "bad");
       return Promise.resolve(false);
     }
-    const text = rulesText(rules), prev = rulesSaved;
-    rulesSaved = rulesKey(rules);
-    return save(text, { done: msg || "Правила применены", label: "Правила не применились" }).then((ok) => {
-      if (!ok) { rulesSaved = prev; render(); }
-      return ok;
-    });
+    return save(rulesText(rules), { rulesKey: rulesKey(rules), done: msg || "Правила применены", label: "Правила не применились" });
   }
   function rulesTab() {
     const r = rules, mode = (v, title, descr) => el("label", { class: "opt" + (r.mode === v ? " on" : "") },
@@ -621,7 +642,7 @@ function mount(root, io) {
     function bar() {
       const dirty = rulesDirty(), busy = waiting && waiting.cmd === "ui-apply";
       saveBar.classList.toggle("show", !!(dirty || busy));
-      fill(saveBar, el("button", { class: "btn primary", disabled: !dirty || !!S.job.running, onclick: () => saveRules() }, busy ? el("span", { class: "spin" }) : null, "Сохранить и применить"),
+      fill(saveBar, el("button", { class: "btn primary", disabled: !dirty || !!waiting || !!S.job.running, onclick: () => saveRules() }, busy ? el("span", { class: "spin" }) : null, "Сохранить и применить"),
         dirty ? el("button", { class: "btn", onclick: () => { resetRules(); render(); } }, "Отменить") : null,
         el("span", { class: "muted small", text: busy ? "Применяю — VPN перезапустится на пару секунд…" : "Есть несохранённые изменения" }));
     }
@@ -629,7 +650,7 @@ function mount(root, io) {
     return el("div", {},
       el("div", { class: "card" }, el("h2", { text: "Что пускать через VPN" }),
         mode("all", "Всё, кроме российских сайтов (рекомендуем)", "Госуслуги, банки, Яндекс, маркетплейсы — напрямую, остальное — через VPN."),
-        mode("full", "Всё через VPN", "Российские сайты тоже. Те, что не пускают из-за границы (банки, Госуслуги), добавьте в «Всегда напрямую»."),
+        mode("full", "Внешний трафик через VPN", "Включая российские сайты. Действуют исключения для локальной сети, транспорта и правил подписки. Те, что не пускают из-за границы (банки, Госуслуги), добавьте в «Всегда напрямую»."),
         mode("list", "Только заблокированные сайты и мой список", "Через VPN — заблокированные в России" + (S.blocked ? " (" + S.blocked + " сайтов + Telegram)" : " (включая Telegram)") + " и «Всегда через VPN». Остальное — напрямую.")),
       el("div", { class: "card" }, el("h2", { text: "Свои сайты" }),
         el("div", { class: "hint", style: "margin:-6px 0 4px", text: "По одному в строке: сайт (с поддоменами), IP или подсеть. Можно вставить ссылку целиком. Правила работают в любом режиме и выше правил сервера." }),
@@ -743,7 +764,7 @@ function mount(root, io) {
     const list = S.devices || [];
     if (!canDevices(S)) {
       const msg = S.platform === "mikrotik"
-        ? "На MikroTik список устройств задаётся в RouterOS через <b>/ip/firewall/address-list</b> (список <b>syncvpn_clients</b>). По умолчанию туда добавлена вся домашняя подсеть."
+        ? "На MikroTik список устройств задаётся в RouterOS через <b>/ip/firewall/address-list</b> (список <b>syncvpn_clients</b>). При установке запись для всей подсети выключена."
         : "В режиме XKeen устройства выбирает политика XKeen в веб-интерфейсе Keenetic. Без неё через VPN идут все устройства дома.<br>«Интернет → Приоритеты подключений» → политика <b>XKeen</b> → вкладка «Применение политик».";
       return el("div", {}, el("div", { class: "card" }, el("h2", { text: "Какие устройства идут через VPN" }),
         el("p", { class: "muted", style: "margin:0", html: msg })),
@@ -769,16 +790,15 @@ function mount(root, io) {
           el("div", {}, el("b", { text: "Все, кроме выключенных ниже" }), el("span", { text: "Новые устройства сразу идут через VPN." }))),
         el("label", { class: "opt" + (D.mode === "only" ? " on" : "") }, el("input", { type: "radio", name: "svpn-dev", checked: D.mode === "only", onchange: () => { D.mode = "only"; render(); } }),
           el("div", {}, el("b", { text: "Только включённые ниже" }), el("span", { text: "Остальные (и новые) — напрямую. Удобно, если VPN нужен одному телевизору или приставке." })))),
-      el("div", { class: "card" }, el("h2", { text: "Устройства дома" }), rows.length ? rows : el("div", { class: "empty", text: "Роутер ещё никому не раздал адрес (DHCP)." }),
+      el("div", { class: "card" }, el("h2", { text: "Устройства дома" }),
+        el("p", { class: "hint", text: "Для IPv6 выбирайте MAC. В режиме «Только включённые» даже одно правило по IPv4 блокирует внешний IPv6 для всей выбранной LAN. В режиме «Все» исключения по IP действуют только на IPv4." }), rows.length ? rows : el("div", { class: "empty", text: "Роутер ещё никому не раздал адрес (DHCP)." }),
         extra.length ? el("div", { class: "extra-devs" }, el("span", { class: "hint", text: D.mode === "only" ? "Вручную через VPN:" : "Вручную мимо VPN:" }),
           extra.map((x) => el("span", { class: "chip" }, x, el("button", { type: "button", title: "Убрать", onclick: () => { D[key] = D[key].filter((v) => v.toLowerCase() !== x.toLowerCase()); render(); } }, "✕")))) : null,
         el("div", { class: "row dev-add", style: "margin-top:12px" }, el("input", { class: "inp grow", placeholder: "IP, подсеть или MAC вручную", value: D.add, oninput: (e) => { D.add = e.target.value; } }),
           el("button", { class: "btn", onclick: () => { const res = addDeviceRule(D[key], D.add); if (!res.ok) { toast("Нужен IP (192.168.1.50), подсеть (192.168.1.0/24) или MAC (aa:bb:cc:dd:ee:ff)", "bad"); return; } D.add = ""; render(); } },
             D.mode === "only" ? "Добавить в «через VPN»" : "Добавить в «мимо VPN»"))),
-      el("div", { class: "savebar" + (dirty || busy ? " show" : "") }, el("button", { class: "btn primary", disabled: !dirty || !!S.job.running, onclick: () => {
-        const prev = devsSaved; devsSaved = devsKey(D);
-        save(["devmode=" + D.mode, "[skip]"].concat(D.skip, "[only]", D.only).join("\n") + "\n", { done: "Устройства применены", label: "Не применилось" })
-          .then((ok) => { if (!ok) { devsSaved = prev; render(); } }); } },
+      el("div", { class: "savebar" + (dirty || busy ? " show" : "") }, el("button", { class: "btn primary", disabled: !dirty || !!waiting || !!S.job.running, onclick: () => {
+        save(["devmode=" + D.mode, "[skip]"].concat(D.skip, "[only]", D.only).join("\n") + "\n", { devsKey: devsKey(D), done: "Устройства применены", label: "Не применилось" }); } },
         busy ? el("span", { class: "spin" }) : null, "Сохранить и применить"),
         dirty ? el("button", { class: "btn", onclick: () => { resetDevs(); render(); } }, "Отменить") : null,
         el("span", { class: "muted small", text: busy ? "Применяю — VPN перезапустится на пару секунд…" : "Есть несохранённые изменения" })));
@@ -786,7 +806,7 @@ function mount(root, io) {
 
   // ─── Настройки ───
   function settingsTab() {
-    const u = S.sub || {}, sys = S.sys || {}, busy = S.job.running;
+    const u = S.sub || {}, sys = S.sys || {}, busy = !!waiting || S.job.running;
     const kv = (rows) => el("dl", { class: "kv" }, rows.filter(Boolean).map((r) => [el("dt", { text: r[0] }), el("dd", {}, r[1])]));
     const left = u.expire > 0 ? Math.floor((u.expire - S.now) / 86400) : null;
     const links = [];
@@ -795,12 +815,12 @@ function mount(root, io) {
     if (u.web && /^https?:/.test(u.web)) links.push(el("a", { class: "btn", href: u.web, target: "_blank", rel: "noopener noreferrer", text: "Страница подписки" }));
     const keyBox = el("div", { hidden: !keyForm, style: "margin-top:12px" },
       el("div", { class: "hint", text: "Вставьте ссылку подписки (https://…) или ключ (vless://, hy2://, trojan://, ss://, vmess://). При ошибке останется прежний." }),
-      el("div", { class: "row", style: "margin-top:6px" }, el("input", { class: "inp grow", id: "svpn-newkey", placeholder: "https://… или vless:// / hy2://", autocomplete: "off" }),
+      el("div", { class: "row", style: "margin-top:6px" }, el("input", { class: "inp grow", id: "svpn-newkey", disabled: !!busy, value: replacementKey, oninput: (e) => { replacementKey = e.target.value; }, placeholder: "https://… или vless:// / hy2://", autocomplete: "off" }),
         el("button", { class: "btn primary", onclick: () => {
           const url = (view.querySelector("#svpn-newkey").value || "").trim();
           if (!validSource(url)) { toast("Нужна ссылка подписки https://… или ключ vless://, hy2://, trojan://, ss://, vmess://", "bad"); return; }
-          keyForm = false; save("key=" + url + "\n", { cmd: "ui-key", done: "Ключ применён", label: "Ключ не подошёл", then: recheck });
-        } }, "Сменить"), el("button", { class: "btn", onclick: () => { keyForm = false; render(); } }, "Отмена")));
+          save("key=" + url + "\n", { cmd: "ui-key", done: "Ключ применён", label: "Ключ не подошёл", then: recheck });
+        } }, "Сменить"), el("button", { class: "btn", onclick: () => { keyForm = false; replacementKey = ""; render(); } }, "Отмена")));
     const fb = el("label", { class: "switch" }, el("input", { type: "checkbox", checked: S.fallback, disabled: !!busy,
       onchange: (e) => save("fallback=" + (e.target.checked ? "on" : "off") + "\n", { done: "Сохранено", label: "Не сохранилось" }) }), el("i"));
     const job = S.job, showJob = !!(job.log && job.rc !== null);
@@ -843,7 +863,7 @@ function mount(root, io) {
         edOpt("auto", "Сам по памяти роутера" + (memMb ? " — " + memMb + " МБ, значит " + edName(autoEd) : ""),
           "Меньше " + Math.round((S.lite_kb || 180000) / 1024) + " МБ (роутеры со 128 МБ) — лёгкий, больше — полный. Рекомендуем."),
         edOpt("full", "Полный", "Полное ядро Xray, пинг каждого сервера. Для роутеров от 256 МБ."),
-        edOpt("lite", "Лёгкий — для 128 МБ", "Облегчённое ядро (только наши протоколы), в работе — «Автовыбор» и выбранный сервер; пинг остальных не меряет. Серверы, правила и скорость — те же, памяти нужно намного меньше."),
+        edOpt("lite", "Лёгкий — для 128 МБ", "Экономит память. Доступны «Автовыбор» и выбранный сервер. Для gRPC нужно полное ядро."),
         S.edition === "full" && memMb && memMb * 1024 < (S.lite_kb || 180000) ? el("div", { class: "hint", style: "color:var(--bad)", text: "У роутера " + memMb + " МБ — полному режиму памяти может не хватить: если интернет начнёт пропадать, верните «Сам по памяти»." }) : null),
       el("div", { class: "card" }, el("h2", { text: "Обслуживание" }),
         el("div", { class: "row" },
@@ -864,7 +884,7 @@ function mount(root, io) {
         sys.mem_total ? ["Память роутера", "свободно " + Math.round(sys.mem_avail / 1024) + " из " + Math.round(sys.mem_total / 1024) + " МБ · нагрузка " + sys.load] : null,
         S.intercept !== null ? ["Перехват трафика", (S.intercept ? "включён" : "выключен") + (S.fw_mode ? " (" + S.fw_mode.toUpperCase() + ")" : "") + (S.lan_if ? " · LAN: " + S.lan_if : "")] : null,
         themeRow,
-        ["Удалить модуль", el("span", { class: "mono", text: "syncvpn uninstall" })]
+        ["Удалить модуль", el("span", { class: "mono", text: S.platform === "mikrotik" ? "RouterOS → uninstall-mikrotik.rsc" : "syncvpn uninstall" })]
       ])));
   }
 

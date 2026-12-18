@@ -10,6 +10,12 @@ case "$1" in
     ui-apply)     cmd_ui_apply ;;
     ui-key)       key=$(cat "$RUN/ui-key" 2>/dev/null || :); rm -f "$RUN/ui-key"; cmd_ui_key "$key" ;;
     ui-install)   install_ui ;;
+    refresh-hooks)
+        case "$PLATFORM" in
+            openwrt) core_env ;;
+            linux) write_init_linux ;;
+            keenetic|merlin|padavan) is_xkeen_mode || write_init_entware ;;
+        esac ;;
     cron-install) cron_install ;;
     cgi)          cmd_cgi ;;
     status)       cmd_status ;;
@@ -24,15 +30,17 @@ case "$1" in
     uninstall)    cmd_uninstall ;;
     watchdog)     cmd_watchdog ;;
     ensure-core)  cmd_ensure_core ;;
+    core-owned)   owned_xray_pids | grep -Fxq -- "$2" ;;
+    core-stop)    kill_xray ;;
     go-env)       go_env ;;
     xray-path)    xray_path ;;
     lan-ip)       lan_ip ;;
-    lan)          shift; cmd_lan "$@" ;;
+    lan)          shift; edit_settings cmd_lan "$@" ;;
     edition)      cmd_edition "$2" ;;
     fw-up)        fw_up ;;
     fw-wait-up)   fw_wait_up ;;
     fw-ready)     fw_ready ;;
-    fw-ifup)      [ ! -f "$CONF/off" ] && [ ! -f "$CONF/pending" ] && xray_up && proxy_listening && { fw_ready || fw_up; } ;;
+    fw-ifup)      lock_busy && exit 0; lock && [ ! -f "$CONF/off" ] && [ ! -f "$CONF/pending" ] && xray_up && proxy_listening && { fw_ready || fw_up; } ;;
     fw-down)      fw_down ;;
     direct|proxy|skip|only|block) k=$1; shift; edit_settings cmd_list "$k" "$@" ;;
     via)          shift; edit_settings cmd_via "$@" ;;

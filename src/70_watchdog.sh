@@ -1,7 +1,9 @@
 probe() {
-    local k code
-    for k in 1 2; do
-        code=$(curl -s -o /dev/null -m "${2:-8}" -w '%{http_code}' --socks5-hostname "127.0.0.1:$1" "$(ping_url)" 2>/dev/null)
+    local url code primary secondary=https://www.gstatic.com/generate_204
+    primary=${3:-$(ping_url)}
+    [ "$primary" != "$secondary" ] || secondary=$PING_URL_DEFAULT
+    for url in "$primary" "$secondary"; do
+        code=$(curl -s -o /dev/null -m "${2:-8}" -w '%{http_code}' --socks5-hostname "127.0.0.1:$1" "$url" 2>/dev/null) || continue
         case "$code" in 2??|3??) return 0 ;; esac
     done
     return 1
@@ -41,6 +43,7 @@ self_update() {
         || { rm -f "$BIN.tmp.$$" "$RUN/syncvpn.sh.new"; return 0; }
     say "модуль обновлён до $("$BIN" version)"
     ev "модуль обновился: $SV_VERSION → $("$BIN" version)"
+    "$BIN" refresh-hooks >/dev/null 2>&1 || warn "проверьте автозапуск SyncVPN"
     "$BIN" ui-install >/dev/null 2>&1
     "$BIN" cron-install >/dev/null 2>&1
     unlock
@@ -107,8 +110,17 @@ pick_health() {
     return 1
 }
 
+watch_lock() {
+    lock || return 1
+    if [ -f "$CONF/off" ] || [ -f "$CONF/pending" ] || [ "$1" != "$(conf_sig)" ]; then
+        unlock
+        return 1
+    fi
+}
+
 vpn_health() {
-    local t vf
+    local t vf stamp
+    stamp=$(conf_sig)
     if probe "$SOCKS_PORT" 10; then echo ok > "$RUN/vpn_health"; rm -f "$RUN/vpn_fail"; return 0; fi
     echo fail > "$RUN/vpn_health"
     probe_direct || { rm -f "$RUN/vpn_fail"; return 0; }
@@ -130,12 +142,18 @@ vpn_health() {
             return 0 ;;
         esac
     fi
+    watch_lock "$stamp" || return 0
     ev "через VPN нет ответа — перезапускаю ядро"
-    lock && { restart_proxy; unlock; }
+    restart_proxy || warn "перезапуск не удался"
+    unlock
 }
 
-cmd_watchdog() {
-    local n
+cmd_watchdog() (
+    local n stamp
+    lock_busy && return 0
+    take_lock "$RUN/watch.lock" || return 0
+    trap 'unlock; drop_lock "$RUN/watch.lock"' EXIT
+    stamp=$(conf_sig)
     [ -f "$CONF/off" ] || [ -f "$CONF/pending" ] && return 0
     [ -s "$CONF/sub_url" ] || return 0
     trim_journal
@@ -146,11 +164,17 @@ cmd_watchdog() {
         fi
         if xray_up; then
             if proxy_listening; then
-                fw_ready || { fw_up && ev "восстановил перехват и маршрут"; }
+                if ! fw_ready && [ "$PLATFORM" != mikrotik ]; then
+                    watch_lock "$stamp" || return 0
+                    fw_ready || { fw_up && ev "восстановил перехват и маршрут"; }
+                    unlock
+                fi
             elif ! lock_busy && [ "$(mono_age "$RUN/port_fail")" -lt 600 ]; then
                 rm -f "$RUN/port_fail"
                 ev "Xray не слушает порты — перезапускаю"
-                lock && { restart_proxy; unlock; }
+                watch_lock "$stamp" || return 0
+                proxy_listening || restart_proxy
+                unlock
                 return 0
             else
                 mark_mono "$RUN/port_fail"
@@ -159,7 +183,7 @@ cmd_watchdog() {
             rm -f "$RUN/port_fail"
         else
             lock_busy && return 0
-            lock || return 0
+            watch_lock "$stamp" || return 0
             if ! xray_up; then
                 fw_ready && { warn "Xray не запущен — снимаю перехват, интернет напрямую"; fw_down; }
                 ev "ядро Xray не работало — запускаю"
@@ -177,7 +201,9 @@ cmd_watchdog() {
         fi
         rm -f "$RUN/xkeen_wait"
         ev "ядро Xray не работало — запускаю XKeen"
-        xkeen_run -start
+        watch_lock "$stamp" || return 0
+        xray_up || xkeen_run -start
+        unlock
         return 0
     fi
     rm -f "$RUN/xkeen_wait"
@@ -193,4 +219,4 @@ cmd_watchdog() {
         fi
     fi
     return 0
-}
+)

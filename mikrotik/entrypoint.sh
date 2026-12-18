@@ -11,7 +11,7 @@ UI_PORT="${UI_PORT:-8710}"
 VPN_MTU="${VPN_MTU:-1400}"
 TUN_DEV="${TUN_DEV:-tun0}"
 TUN_IP="198.18.0.1/30"
-SOCKS_PORT=10871
+SOCKS_PORT=10870
 
 mkdir -p "$CONF" "$XCONF" "$RUN" "$UI_DIR" /var/run /var/log /etc/crontabs
 touch "$CONF/.mikrotik"
@@ -23,8 +23,8 @@ if [ ! -c /dev/net/tun ]; then
 fi
 
 [ -n "${REF:-}" ] && printf '%s\n' "$REF" > "$CONF/ref"
-[ -n "${MODE:-}" ] && printf '%s\n' "$MODE" > "$CONF/mode"
-[ -n "${EDITION:-}" ] && printf '%s\n' "$EDITION" > "$CONF/edition"
+[ -n "${MODE:-}" ] && [ ! -s "$CONF/mode" ] && printf '%s\n' "$MODE" > "$CONF/mode"
+[ -n "${EDITION:-}" ] && [ ! -s "$CONF/edition" ] && printf '%s\n' "$EDITION" > "$CONF/edition"
 echo /usr/local/bin/xray > "$CONF/xray_path"
 echo "MikroTik-Container" > "$CONF/model"
 
@@ -50,7 +50,7 @@ cgi.assign = ( ".cgi" => "" )
 mimetype.assign = ( ".html" => "text/html; charset=utf-8" )
 EOF
     [ -f /var/run/syncvpn-ui.pid ] && kill -0 "$(cat /var/run/syncvpn-ui.pid 2>/dev/null)" 2>/dev/null && return 0
-    lighttpd -f "$CONF/lighttpd.conf" >/dev/null 2>&1 || true
+    lighttpd -f "$CONF/lighttpd.conf" || echo "SyncVPN: не удалось запустить веб-панель" >&2
 }
 
 setup_tun_routing() {
@@ -64,14 +64,15 @@ setup_tun_routing() {
     ip -4 route replace default dev "$TUN_DEV" table 156
     ip -4 rule add fwmark 0x5356 lookup 156 pref 156
 
-    iptables -t mangle -F PREROUTING 2>/dev/null || true
+    iptables -t mangle -N SYNCVPN_TUN 2>/dev/null || iptables -t mangle -F SYNCVPN_TUN
     for c in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4; do
-        iptables -t mangle -A PREROUTING -i eth0 -d "$c" -j RETURN
+        iptables -t mangle -A SYNCVPN_TUN -d "$c" -j RETURN
     done
-    iptables -t mangle -A PREROUTING -i eth0 -j MARK --set-mark 0x5356
-
-    iptables -t nat -F POSTROUTING 2>/dev/null || true
-    iptables -t nat -A POSTROUTING -o "$TUN_DEV" -j MASQUERADE
+    iptables -t mangle -A SYNCVPN_TUN -j MARK --set-mark 0x5356
+    iptables -t mangle -C PREROUTING -i eth0 -j SYNCVPN_TUN 2>/dev/null ||
+        iptables -t mangle -A PREROUTING -i eth0 -j SYNCVPN_TUN
+    iptables -t nat -C POSTROUTING -o "$TUN_DEV" -j MASQUERADE 2>/dev/null ||
+        iptables -t nat -A POSTROUTING -o "$TUN_DEV" -j MASQUERADE
 }
 
 start_tun2socks() {
@@ -94,18 +95,18 @@ EOF
         ip link show "$TUN_DEV" >/dev/null 2>&1 && break
         sleep 1; i=$((i + 1))
     done
-    ip addr replace "$TUN_IP" dev "$TUN_DEV" 2>/dev/null || true
-    ip link set dev "$TUN_DEV" mtu "$VPN_MTU" up 2>/dev/null || true
+    ip addr replace "$TUN_IP" dev "$TUN_DEV"
+    ip link set dev "$TUN_DEV" mtu "$VPN_MTU" up
     setup_tun_routing
 }
 
-if [ -n "${SUB_URL:-}" ] && [ ! -s "$CONF/sub_url" ]; then
-    /usr/local/bin/syncvpn install "$SUB_URL" || true
-elif [ ! -s "$CONF/sub_url" ]; then
-    touch "$CONF/pending"
-fi
-
 setup_ui
+if [ ! -s "$CONF/sub_url" ]; then
+    touch "$CONF/pending"
+    if [ -n "${SUB_URL:-}" ]; then
+        /usr/local/bin/syncvpn install "$SUB_URL" || echo "SyncVPN: проверьте ключ в панели" >&2
+    fi
+fi
 /usr/local/bin/syncvpn cron-install >/dev/null 2>&1 || true
 
 if [ -s "$XCONF/config.json" ] && [ ! -f "$CONF/pending" ] && [ ! -f "$CONF/off" ]; then
@@ -121,14 +122,16 @@ crond -b -L /dev/null 2>/dev/null || true
 
 trap 'kill ${HEV_PID:-} ${XRAY_PID:-} 2>/dev/null || true; exit 0' TERM INT
 while :; do
-    if [ -s "$XCONF/config.json" ] && [ ! -f "$CONF/pending" ] && [ ! -f "$CONF/off" ]; then
+    if [ -s "$XCONF/config.json" ] && [ ! -f "$CONF/pending" ] && [ ! -f "$CONF/off" ] && [ ! -d "$RUN/lock" ]; then
         if ! pidof xray >/dev/null 2>&1; then
             env XRAY_LOCATION_ASSET="$CONF" $(/usr/local/bin/syncvpn go-env) /usr/local/bin/xray run -c "$XCONF/config.json" &
             XRAY_PID=$!
             sleep 2
         fi
-        if ! pidof hev-socks5-tunnel >/dev/null 2>&1; then
+        if [ -z "${HEV_PID:-}" ] || ! kill -0 "$HEV_PID" 2>/dev/null; then
             start_tun2socks
+        elif ! /usr/local/bin/syncvpn fw-ready; then
+            setup_tun_routing
         fi
     fi
     sleep 5

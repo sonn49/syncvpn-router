@@ -3,13 +3,14 @@ cmd_install() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --no-key) no_key=1; shift ;;
-            --ref) ref=$2; shift 2 ;;
+            --ref) [ -n "$2" ] || die "укажите слаг после --ref"; ref=$2; shift 2 ;;
             --ref=*) ref=${1#--ref=}; shift ;;
             --standalone) force_kmode=standalone; shift ;;
             --xkeen) force_kmode=xkeen; shift ;;
-            --mode) force_fwm=$2; shift 2 ;;
+            --mode) [ -n "$2" ] || die "укажите режим после --mode"; force_fwm=$2; shift 2 ;;
             --mode=*) force_fwm=${1#--mode=}; shift ;;
-            *) [ -z "$url" ] && url=$1; shift ;;
+            --*) die "неизвестный параметр установки" ;;
+            *) [ -z "$url" ] || die "ожидается один ключ"; url=$1; shift ;;
         esac
     done
     if [ -n "$ref" ]; then
@@ -18,10 +19,15 @@ cmd_install() {
     if [ -z "$url" ]; then
         no_key=1
     else
+        [ "$no_key" = 0 ] || die "ключ и --no-key несовместимы"
         valid_source "$url" || die "нужна ссылка подписки (https://…) или ключ (vless://, hy2://, trojan://, ss://, vmess://)"
     fi
 
     lock || exit 1
+    if [ "$no_key" = 1 ] && [ -s "$CONF/sub_url" ]; then
+        die "ключ уже настроен. Для замены используйте syncvpn key"
+    fi
+    case "$force_fwm" in ""|auto|tproxy|redirect) ;; *) die "режим должен быть auto, tproxy или redirect" ;; esac
     check_memory
     ensure_clock
 
@@ -51,6 +57,7 @@ cmd_install() {
             echo standalone > "$CONF/keenetic_mode"
             XCONF=$CONF/xray; ASSET=$CONF
             ensure_packages
+            install_xray || die "не удалось установить автономное ядро Xray"
         fi
     fi
 
@@ -60,15 +67,15 @@ cmd_install() {
         cp "$0" "$BIN.tmp.$$" && chmod 755 "$BIN.tmp.$$" && sh -n "$BIN.tmp.$$" && mv -f "$BIN.tmp.$$" "$BIN" \
             || { rm -f "$BIN.tmp.$$"; die "не удалось установить $BIN"; }
     fi
-    install_geo force
+    install_geo force || die "не удалось установить базу GeoIP"
 
     if [ "$no_key" = 1 ]; then
         touch "$CONF/pending"
         rm -f "$CONF/off"
         [ -s "$CONF/lan_if" ] || lan_ifaces > "$CONF/lan_if"
         install_ui
-        service_install
-        cron_install
+        service_install || die "не удалось установить службу VPN"
+        cron_install || warn "проверьте расписание: syncvpn doctor"
         ev "модуль $SV_VERSION установлен (ожидает ключ)"
         say "установлено без ключа. Откройте веб-панель и добавьте ключ или подключите тест:"
         u=$(ui_url) && say "панель: $u"
@@ -77,33 +84,61 @@ cmd_install() {
     fi
 
     NEW_URL=$url
-    fetch_bundle; rc=$?
+    rc=0; fetch_bundle || rc=$?
     [ $rc -eq 3 ] && die "подписка не активна — продлите её и запустите: syncvpn update"
     [ $rc -eq 0 ] || die "подписка не скачалась — проверьте ссылку и интернет"
     user_rules_into "$RUN/new" || die "ошибка сборки правил — конфиг не изменён"
     test_config "$RUN/new" || die "конфиг не прошёл проверку Xray"
-    save_source && apply_files all && record_live && subscription_saved || die "не удалось записать настройки"
-    rm -f "$CONF/off" "$CONF/pending"
     install_ui
     [ -s "$CONF/lan_if" ] || lan_ifaces > "$CONF/lan_if"
-    disable_conflicts
-    service_install
-    cron_install
+    service_install || die "не удалось установить службу VPN"
+    save_source && apply_files all || die "не удалось записать настройки"
+    [ -s "$CONF/sub_url" ] || touch "$CONF/pending"
+    activate_candidate || die "не удалось запустить VPN, проверьте syncvpn doctor"
+    cron_install || warn "проверьте расписание: syncvpn doctor"
     if is_xkeen_mode; then
         say "запускаю Xray через XKeen — это может занять пару минут"
     fi
-    restart_proxy
-    wait_core
     ev "модуль $SV_VERSION установлен ($PLATFORM, $(source_kind))"
     u=$(hw_offload_warn)
     [ -n "$u" ] && warn "внимание: $u"
-    cmd_check && say "готово. Команды: syncvpn status | doctor | check | update | uninstall"
+    [ "$PLATFORM" != mikrotik ] && cmd_check && say "готово. Команды: syncvpn status | doctor | check | update | uninstall"
     ( "$BIN" ping </dev/null >/dev/null 2>&1 & )
     u=$(ui_url) && say "веб-панель: $u"
+    return 0
+}
+
+restore_conflicts() {
+    local s
+    [ -f "$CONF/disabled_services" ] || return 0
+    while IFS= read -r s; do
+        [ -x "/etc/init.d/$s" ] || continue
+        "/etc/init.d/$s" enable && "/etc/init.d/$s" start >/dev/null 2>&1 || warn "проверьте службу $s"
+    done < "$CONF/disabled_services"
+    rm -f "$CONF/disabled_services"
+}
+
+activate_candidate() {
+    local first=0
+    if [ -f "$CONF/pending" ]; then
+        first=1
+        rm -f "$CONF/pending" || return 1
+        [ -s "$CONF/lan_if" ] || lan_ifaces > "$CONF/lan_if"
+        disable_conflicts
+    fi
+    if ! restart_checked; then
+        if [ "$first" = 1 ]; then
+            touch "$CONF/pending"
+            fw_down
+            restore_conflicts
+        fi
+        return 1
+    fi
+    record_live && subscription_saved
 }
 
 cmd_update() {
-    local core_was core_now d all rc was_pending=0
+    local core_was core_now d all rc
     lock || return 1
     self_update "$1"
     [ -f "$CONF/pending" ] && [ -z "$NEW_URL" ] && { say "ключ ещё не добавлен (syncvpn key '<ссылка>')"; return 0; }
@@ -124,7 +159,7 @@ cmd_update() {
     install_xray >/dev/null || warn "ядро $XRAY_VERSION не встало — работает $core_was"
     XBIN=$(xray_path); core_now="$(xray_version) $(core_edition)"
     install_geo || return 1
-    fetch_bundle; rc=$?
+    rc=0; fetch_bundle || rc=$?
     [ $rc -eq 3 ] && { warn "оставляю прежний конфиг"; return 3; }
     [ $rc -eq 0 ] || { warn "оставляю прежний конфиг"; return 1; }
     user_rules_into "$RUN/new" || { fail "ошибка сборки правил — оставляю прежний конфиг"; return 1; }
@@ -133,30 +168,17 @@ cmd_update() {
     core_env
     if [ "$core_was" != "$core_now" ] || [ -n "$NEW_URL" ]; then all=all; else all=; fi
     save_source && apply_files "$all" || { fail "не удалось записать конфиг — проверьте место"; return 1; }
-    if [ -f "$CONF/pending" ] && [ -n "$NEW_URL" ]; then
-        was_pending=1
-        rm -f "$CONF/pending"
-        [ -s "$CONF/lan_if" ] || lan_ifaces > "$CONF/lan_if"
-        disable_conflicts
-    fi
-    if [ -n "$REPLACED" ] || [ "$was_pending" = 1 ]; then
+    if [ -n "$REPLACED" ] || [ -f "$CONF/pending" ] || [ "$core_was" != "$core_now" ]; then
         say "конфиг обновлён, перезапускаю"
         if [ "$applied" = pool ]; then ev "«Автовыбор»: включены новые ноды пула"
         else ev "подписка обновлена${d:+ ($d)} — перезапуск"; fi
-        if ! restart_checked; then
-            [ "$was_pending" = 1 ] && touch "$CONF/pending"
-            fail "новый конфиг не запустился"; return 1
-        fi
-    elif [ "$core_was" != "$core_now" ]; then
-        ev "ядро Xray обновлено: $core_was → $core_now"
-        restart_checked || { fail "новое ядро не запустилось"; return 1; }
-    elif [ "$applied" = held ]; then
-        say "ноды пула отложены до ночи, перезапуск не нужен"
+        activate_candidate || { fail "новый конфиг не применён"; return 1; }
     else
-        say "без изменений"
+        if [ "$applied" = held ]; then say "ноды пула отложены до ночи, перезапуск не нужен"
+        else say "без изменений"; fi
+        record_live && subscription_saved || { fail "не удалось сохранить обновление"; return 1; }
     fi
-    record_live && subscription_saved || { fail "не удалось сохранить обновление"; return 1; }
-    cron_install quiet
+    cron_install quiet || warn "проверьте расписание: syncvpn doctor"
 }
 
 cmd_ensure_core() {
@@ -172,7 +194,7 @@ cmd_ensure_core() {
     if [ -n "$img" ] && [ -f "$img" ] && [ "${XBIN##*/}" = xray ] && loop_ok && core_mount "$img" "${XBIN%/xray}" >/dev/null; then
         rm -f "$RUN/xray_ver"; drop_lock "$RUN/core.lock"; return 0
     fi
-    install_xray; rc=$?
+    rc=0; install_xray || rc=$?
     drop_lock "$RUN/core.lock"
     return $rc
 }
@@ -259,9 +281,14 @@ cmd_lan() {
         echo "LAN-интерфейсы: $(lan_ifaces)"
         return 0
     fi
-    printf '%s\n' "$*" > "$CONF/lan_if"
+    local i
+    for i in "$@"; do
+        case "$i" in ''|lo|[-.]*|*[!a-zA-Z0-9_.-]*) die "неверное имя LAN-интерфейса" ;; esac
+        ip link show dev "$i" >/dev/null 2>&1 || die "интерфейс $i не найден"
+    done
+    printf '%s\n' "$*" > "$CONF/lan_if" || return 1
     say "LAN-интерфейсы: $(lan_ifaces)"
-    [ ! -f "$CONF/off" ] && [ ! -f "$CONF/pending" ] && proxy_listening && fw_up
+    if [ ! -f "$CONF/off" ] && [ ! -f "$CONF/pending" ] && proxy_listening; then fw_up; fi
 }
 
 cmd_journal() {
@@ -532,6 +559,7 @@ cmd_ping() {
 }
 
 cmd_off() {
+    [ "$PLATFORM" != mikrotik ] || die "сначала отключите перенаправление клиентов в RouterOS"
     lock || return 1
     touch "$CONF/off"
     ev "VPN выключен"
@@ -560,10 +588,14 @@ cmd_on() {
     [ "$PLATFORM" = linux ] && [ "$INIT_SYS" = systemd ] && systemctl enable syncvpn >/dev/null 2>&1 || :
     [ "$PLATFORM" = linux ] && [ "$INIT_SYS" = openrc ] && rc-update add syncvpn default >/dev/null 2>&1 || :
     is_xkeen_mode && xkeen_autostart on
-    restart_proxy
+    if ! restart_checked; then
+        touch "$CONF/off"
+        fw_down
+        warn "не удалось включить VPN"
+        return 1
+    fi
     say "VPN включён"
     unlock
-    wait_core
     cmd_check
 }
 
@@ -661,6 +693,7 @@ cmd_status() {
 cmd_check() {
     local tr ip loc code ms
     [ -f "$CONF/pending" ] && { warn "ключ не добавлен"; return 1; }
+    [ ! -f "$CONF/off" ] || { warn "VPN выключен"; return 1; }
     if ! is_xkeen_mode && [ ! -f "$CONF/off" ] && ! (proxy_listening && fw_ready); then
         echo "fail $(date +%s) intercept" > "$RUN/check"
         warn "перехват трафика не работает — выполните syncvpn doctor"
@@ -670,8 +703,7 @@ cmd_check() {
     tr=$(curl -s -m 15 --socks5-hostname "127.0.0.1:$SOCKS_PORT" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
     ip=$(echo "$tr" | sed -n 's/^ip=//p'); loc=$(echo "$tr" | sed -n 's/^loc=//p')
     [ -n "$ip" ] || ip=$(curl -s -m 15 --socks5-hostname "127.0.0.1:$SOCKS_PORT" https://api.ipify.org 2>/dev/null)
-    code=$(curl -s -m 15 -o /dev/null -w '%{http_code}' --socks5-hostname "127.0.0.1:$SOCKS_PORT" "$(ping_url)")
-    case "$code" in 2??|3??) ;; *) ip="" ;; esac
+    if ! probe "$SOCKS_PORT" 8; then ip=""; fi
     if [ -n "$ip" ] && echo "$ip" | grep -qE '^[0-9a-fA-F.:]+$'; then
         mkdir -p "$RUN/check.d.$$"; TAG=auto ping_one auto "$RUN/check.d.$$"
         ms=$(awk '{print $2}' "$RUN/check.d.$$/auto" 2>/dev/null); rm -rf "$RUN/check.d.$$"
@@ -689,6 +721,7 @@ cmd_check() {
 
 cmd_uninstall() {
     local xp mp s
+    [ "$PLATFORM" != mikrotik ] || die "для удаления используйте uninstall-mikrotik.rsc в RouterOS"
     lock || return 1
     cron_remove
     remove_ui
@@ -724,27 +757,28 @@ cmd_uninstall() {
             else
                 /opt/etc/init.d/S95syncvpn stop 2>/dev/null
                 fw_down
-                rm -f /opt/etc/init.d/S95syncvpn /opt/etc/ndm/netfilter.d/095-syncvpn.sh /opt/sbin/xray "$JOURNAL"
+                rm -f /opt/etc/init.d/S95syncvpn /opt/etc/ndm/netfilter.d/095-syncvpn.sh "$JOURNAL"
                 rm -rf "$CONF" "$RUN" "$DL"
             fi ;;
         merlin)
             /opt/etc/init.d/S95syncvpn stop 2>/dev/null
             fw_down
             for s in /jffs/scripts/firewall-start /jffs/scripts/nat-start /jffs/scripts/services-start /jffs/scripts/post-mount; do hook_del "$s"; done
-            rm -f /opt/etc/init.d/S95syncvpn /opt/sbin/xray "$JOURNAL"
+            rm -f /opt/etc/init.d/S95syncvpn "$JOURNAL"
             rm -rf "$CONF" "$RUN" "$DL" ;;
         padavan)
             /opt/etc/init.d/S95syncvpn stop 2>/dev/null
             fw_down
             hook_del /etc/storage/post_firewall.sh
             command -v mtd_storage.sh >/dev/null 2>&1 && mtd_storage.sh save >/dev/null 2>&1 || :
-            rm -f /opt/etc/init.d/S95syncvpn /opt/sbin/xray "$JOURNAL"
+            rm -f /opt/etc/init.d/S95syncvpn "$JOURNAL"
             rm -rf "$CONF" "$RUN" "$DL" ;;
         linux)
             [ "$INIT_SYS" = systemd ] && { systemctl disable --now syncvpn >/dev/null 2>&1; rm -f /etc/systemd/system/syncvpn.service; systemctl daemon-reload >/dev/null 2>&1; }
             [ "$INIT_SYS" = openrc ] && { rc-service syncvpn stop >/dev/null 2>&1; rc-update del syncvpn default >/dev/null 2>&1; rm -f /etc/init.d/syncvpn; }
             fw_down
-            rm -f /usr/local/bin/xray "$JOURNAL"
+            kill_xray
+            rm -f "$JOURNAL"
             rm -rf "$CONF" "$RUN" ;;
     esac
     rm -f "$BIN"
@@ -758,5 +792,6 @@ edit_settings() {
     lock && copy_settings "$CONF" "$RUN/cli-prev" || return 1
     if "$command" "$@"; then return 0; fi
     copy_settings "$RUN/cli-prev" "$CONF" || warn "не удалось вернуть настройки"
+    if can_manage_devices && [ ! -f "$CONF/off" ] && proxy_listening; then fw_up || warn "проверьте перехват"; fi
     return 1
 }

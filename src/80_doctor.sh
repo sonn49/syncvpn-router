@@ -7,6 +7,7 @@ doc_item() {
         printf '[%s] %s — %s\n' "$status" "$name" "$detail"
         [ -n "$fix" ] && printf '       → %s\n' "$fix"
     fi
+    return 0
 }
 
 cmd_doctor() {
@@ -52,7 +53,7 @@ cmd_doctor() {
             if [ "$fwm" = redirect ]; then
                 doc_item WARN "Перехват трафика" "активен в режиме REDIRECT (TCP + DNS, без TPROXY UDP)" "для полного UDP нужен модуль TPROXY в ядре прошивки"
             else
-                doc_item OK "Перехват трафика" "активен ($FW_BACKEND/tproxy, LAN: $(lan_ifaces))" ""
+                doc_item OK "Перехват трафика" "активен ($FW_BACKEND/$fwm, LAN: $(lan_ifaces))" ""
             fi
         else
             doc_item FAIL "Перехват трафика" "правила или порты не подняты ($FW_BACKEND/$fwm)" "выполните: syncvpn restart"
@@ -69,7 +70,8 @@ cmd_doctor() {
     if [ "$PLATFORM" = merlin ]; then
         cru l 2>/dev/null | grep -q syncvpn_upd && cron_ok=1
     elif [ "$PLATFORM" = linux ]; then
-        [ -s "$CRONTAB" ] && cron_ok=1
+        grep -q 'syncvpn watchdog' "$CRONTAB" 2>/dev/null && grep -q 'syncvpn update' "$CRONTAB" 2>/dev/null &&
+            { pidof cron >/dev/null 2>&1 || pidof crond >/dev/null 2>&1; } && cron_ok=1
     elif [ "$PLATFORM" = openwrt ] || [ "$PLATFORM" = mikrotik ]; then
         grep -q 'syncvpn update' "$CRONTAB" 2>/dev/null && cron_ok=1
     else
