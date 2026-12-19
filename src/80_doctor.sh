@@ -69,11 +69,8 @@ cmd_doctor() {
 
     if [ "$PLATFORM" = merlin ]; then
         cru l 2>/dev/null | grep -q syncvpn_upd && cru l 2>/dev/null | grep -q syncvpn_wd && cron_ok=1
-    elif [ "$PLATFORM" = linux ]; then
-        grep -q 'syncvpn watchdog' "$CRONTAB" 2>/dev/null && grep -q 'syncvpn update' "$CRONTAB" 2>/dev/null &&
-            { pidof cron >/dev/null 2>&1 || pidof crond >/dev/null 2>&1; } && cron_ok=1
     else
-        pidof crond >/dev/null 2>&1 && grep -q 'syncvpn update' "$CRONTAB" 2>/dev/null &&
+        cron_running && grep -q 'syncvpn update' "$CRONTAB" 2>/dev/null &&
             grep -q 'syncvpn watchdog' "$CRONTAB" 2>/dev/null && cron_ok=1
     fi
     if [ "$cron_ok" = 1 ]; then

@@ -699,7 +699,7 @@ cmd_check() {
         warn "перехват трафика не работает — выполните syncvpn doctor"
         return 1
     fi
-    [ "$PLATFORM" = keenetic ] && [ -s "$CONF/sub_url" ] && ! pidof crond >/dev/null 2>&1 && cron_kick
+    [ "$PLATFORM" = keenetic ] && [ -s "$CONF/sub_url" ] && ! cron_running && cron_kick
     tr=$(curl -s -m 15 --socks5-hostname "127.0.0.1:$SOCKS_PORT" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
     ip=$(echo "$tr" | sed -n 's/^ip=//p'); loc=$(echo "$tr" | sed -n 's/^loc=//p')
     [ -n "$ip" ] || ip=$(curl -s -m 15 --socks5-hostname "127.0.0.1:$SOCKS_PORT" https://api.ipify.org 2>/dev/null)

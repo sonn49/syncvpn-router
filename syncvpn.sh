@@ -1,6 +1,6 @@
 #!/bin/sh
 
-SV_VERSION=3.0.3
+SV_VERSION=3.0.4
 FW_BACKEND=nft
 KEENETIC_MODE=""
 INIT_SYS=""
@@ -2918,6 +2918,10 @@ disable_conflicts() {
     done
 }
 
+cron_running() {
+    pidof crond >/dev/null 2>&1 || pidof cron >/dev/null 2>&1
+}
+
 cron_install() {
     local h m n hh want cur
     h=$(hwid | md5sum | cut -c1-4)
@@ -2947,10 +2951,12 @@ cron_install() {
     want=$(printf '%s %s * * * %s update >/dev/null 2>&1\n*/5 * * * * %s watchdog >/dev/null 2>&1\n' "$m" "$hh" "$BIN" "$BIN")
     cur=$(grep -E 'syncvpn (update|watchdog)([[:space:]]|$)' "$CRONTAB" 2>/dev/null || true)
     if [ "$1" = quiet ] && [ "$cur" = "$want" ]; then
+        chmod 600 "$CRONTAB" 2>/dev/null || :
         cron_kick
         return $?
     fi
     { grep -vE 'syncvpn (update|watchdog)([[:space:]]|$)' "$CRONTAB" 2>/dev/null || true; printf '%s\n' "$want"; } > "$CRONTAB.tmp.$$" \
+        && (chmod 600 "$CRONTAB.tmp.$$" 2>/dev/null || true) \
         && mv -f "$CRONTAB.tmp.$$" "$CRONTAB" || { rm -f "$CRONTAB.tmp.$$"; return 1; }
     cron_kick restart || return 1
     [ "$1" = quiet ] && ev "расписание: подписка раз в $n ч, сторож каждые 5 мин"
@@ -2969,19 +2975,23 @@ cron_kick() {
         return 0
     fi
     [ "$PLATFORM" = merlin ] || [ "$PLATFORM" = linux ] || [ "$PLATFORM" = mikrotik ] && return 0
+    [ "$1" != restart ] && cron_running && return 0
     for s in /opt/etc/init.d/S05crond /opt/etc/init.d/S10cron; do
         [ -x "$s" ] || continue
         if [ "$1" = restart ]; then "$s" restart >/dev/null 2>&1
-        else pidof crond >/dev/null 2>&1 || "$s" start >/dev/null 2>&1; fi
+        else cron_running || "$s" start >/dev/null 2>&1; fi
         sleep 1
-        pidof crond >/dev/null 2>&1 && return 0
+        cron_running && return 0
     done
     if [ ! -x /opt/etc/init.d/S10cron ] && opkg install cron >/dev/null 2>&1 && [ -x /opt/etc/init.d/S10cron ]; then
         /opt/etc/init.d/S10cron start >/dev/null 2>&1; sleep 1
-        pidof crond >/dev/null 2>&1 && { ev "поставлен и запущен cron"; return 0; }
+        cron_running && { ev "поставлен и запущен cron"; return 0; }
     fi
     for c in /opt/sbin/crond /opt/bin/crond; do
-        [ -x "$c" ] && "$c" -L /dev/null >/dev/null 2>&1 && sleep 1 && pidof crond >/dev/null 2>&1 && return 0
+        [ -x "$c" ] && "$c" -L /dev/null >/dev/null 2>&1 && sleep 1 && cron_running && return 0
+    done
+    for c in /opt/sbin/cron /opt/bin/cron; do
+        [ -x "$c" ] && "$c" -s >/dev/null 2>&1 && sleep 1 && cron_running && return 0
     done
     warn "не запущен cron — автообновление не работает (opkg install cron)"
     return 1
@@ -2999,6 +3009,7 @@ cron_remove() {
     fi
     [ -f "$CRONTAB" ] || return 0
     { grep -vE 'syncvpn (update|watchdog)([[:space:]]|$)' "$CRONTAB" 2>/dev/null || true; } > "$CRONTAB.tmp.$$" \
+        && (chmod 600 "$CRONTAB.tmp.$$" 2>/dev/null || true) \
         && mv -f "$CRONTAB.tmp.$$" "$CRONTAB" || rm -f "$CRONTAB.tmp.$$"
 }
 
@@ -3480,11 +3491,8 @@ cmd_doctor() {
 
     if [ "$PLATFORM" = merlin ]; then
         cru l 2>/dev/null | grep -q syncvpn_upd && cru l 2>/dev/null | grep -q syncvpn_wd && cron_ok=1
-    elif [ "$PLATFORM" = linux ]; then
-        grep -q 'syncvpn watchdog' "$CRONTAB" 2>/dev/null && grep -q 'syncvpn update' "$CRONTAB" 2>/dev/null &&
-            { pidof cron >/dev/null 2>&1 || pidof crond >/dev/null 2>&1; } && cron_ok=1
     else
-        pidof crond >/dev/null 2>&1 && grep -q 'syncvpn update' "$CRONTAB" 2>/dev/null &&
+        cron_running && grep -q 'syncvpn update' "$CRONTAB" 2>/dev/null &&
             grep -q 'syncvpn watchdog' "$CRONTAB" 2>/dev/null && cron_ok=1
     fi
     if [ "$cron_ok" = 1 ]; then
@@ -4559,7 +4567,7 @@ cmd_check() {
         warn "перехват трафика не работает — выполните syncvpn doctor"
         return 1
     fi
-    [ "$PLATFORM" = keenetic ] && [ -s "$CONF/sub_url" ] && ! pidof crond >/dev/null 2>&1 && cron_kick
+    [ "$PLATFORM" = keenetic ] && [ -s "$CONF/sub_url" ] && ! cron_running && cron_kick
     tr=$(curl -s -m 15 --socks5-hostname "127.0.0.1:$SOCKS_PORT" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
     ip=$(echo "$tr" | sed -n 's/^ip=//p'); loc=$(echo "$tr" | sed -n 's/^loc=//p')
     [ -n "$ip" ] || ip=$(curl -s -m 15 --socks5-hostname "127.0.0.1:$SOCKS_PORT" https://api.ipify.org 2>/dev/null)

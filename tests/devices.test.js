@@ -365,6 +365,14 @@ cron_remove
 grep -q 'my-syncvpn-backup.sh' "$CRONTAB"
 ! grep -q 'syncvpn update' "$CRONTAB"
 ! grep -q 'syncvpn watchdog' "$CRONTAB"
+
+# Keenetic Vixie Cron: cron_running / cron_kick recognize "cron" (not only "crond")
+PLATFORM=keenetic
+pidof() { [ "$1" = cron ] && echo 4242; }
+cron_running
+cron_kick
+pidof() { return 1; }
+! cron_running
 `;
         execFileSync(SH, ['-c', harness], { stdio: 'pipe' });
     } finally {
